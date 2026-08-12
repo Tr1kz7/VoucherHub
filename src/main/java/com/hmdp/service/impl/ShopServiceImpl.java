@@ -64,9 +64,8 @@ public class ShopServiceImpl extends ServiceImpl<ShopMapper, Shop> implements IS
         //互斥锁方案解决缓存击穿
         //Shop shop = queryByIdWithMutex(id);
 
-        //逻辑过期方案解决缓存击穿
-        //Shop shop = queryByIdWithLogicalExpire(id);
-        Shop shop = cacheClient.queryByIdWithLogicalExpire(CACHE_SHOP_KEY,id,Shop.class,CACHE_SHOP_TTL,TimeUnit.MINUTES,this::getById);
+        //整合缓存穿透和缓存击穿：空值缓存防穿透，逻辑过期和互斥锁防击穿
+        Shop shop = cacheClient.queryWithPassThroughAndLogicalExpire(CACHE_SHOP_KEY,id,Shop.class,CACHE_SHOP_TTL,TimeUnit.MINUTES,this::getById);
 
         if (shop == null) {
             return Result.fail("店铺不存在");
