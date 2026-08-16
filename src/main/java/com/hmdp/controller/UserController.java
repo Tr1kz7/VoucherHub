@@ -59,9 +59,9 @@ public class UserController {
      * @return 无
      */
     @PostMapping("/logout")
-    public Result logout(){
-        // TODO 实现登出功能
-        return Result.fail("功能未完成");
+    public Result logout(@RequestHeader(value = "authorization", required = false) String token){
+        // token 来自前端登录后保存的 authorization 请求头，Service 负责删除 Redis 登录态。
+        return userService.logout(token);
     }
     /**
      * 查看个人主页

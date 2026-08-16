@@ -4,6 +4,7 @@ import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.core.bean.copier.CopyOptions;
 import cn.hutool.core.lang.UUID;
 import cn.hutool.core.util.RandomUtil;
+import cn.hutool.core.util.StrUtil;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.hmdp.constant.SystemConstants;
 import com.hmdp.dto.LoginFormDTO;
@@ -106,6 +107,23 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
         user.setNickName(SystemConstants.USER_NICK_NAME_PREFIX + RandomUtil.randomString(10));
         save(user);
         return user;
+    }
+
+    /**
+     * 用户登出。
+     *
+     * 当前项目的登录态保存在 Redis：login:token:{token}。
+     * 登出时删除 Redis 中的 token，后续请求就无法再通过 RefreshTokenInterceptor 恢复登录用户。
+     */
+    @Override
+    public Result logout(String token) {
+        if (StrUtil.isBlank(token)) {
+            UserHolder.removeUser();
+            return Result.fail("未登录");
+        }
+        stringRedisTemplate.delete(LOGIN_USER_KEY + token);
+        UserHolder.removeUser();
+        return Result.ok();
     }
 
     @Override

@@ -21,6 +21,9 @@ public interface IUserService extends IService<User> {
     //实现登录功能
     Result login(LoginFormDTO loginForm, HttpSession session);
 
+    //实现登出功能
+    Result logout(String token);
+
     Result sign();
 
     Result signCount();
