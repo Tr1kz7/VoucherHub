@@ -1,6 +1,7 @@
 package com.hmdp.service.impl;
 
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.hmdp.constant.RedisConstants;
 import com.hmdp.dto.Result;
 import com.hmdp.entity.VoucherOrder;
 import com.hmdp.mapper.VoucherOrderMapper;
@@ -37,6 +38,10 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
 
     // 生产者和消费者共用同一个 topic 常量，避免字符串写错导致消息发出后无人消费。
     public static final String VOUCHER_ORDER_TOPIC = "voucher-order-topic";
+    // 主消费者组为 group1，因此 RocketMQ 自动生成的死信 topic 就是 %DLQ%group1。
+    public static final String VOUCHER_ORDER_CONSUMER_GROUP = "group1";
+    public static final String VOUCHER_ORDER_DEAD_LETTER_TOPIC = "%DLQ%" + VOUCHER_ORDER_CONSUMER_GROUP;
+    public static final String VOUCHER_ORDER_DLQ_CONSUMER_GROUP = "group1-dlq";
     // 下面三个 header 用于 RocketMQ 事务回查；回查时 payload 不一定还能保持 VoucherOrder 类型。
     public static final String ORDER_ID_HEADER = "orderId";
     public static final String USER_ID_HEADER = "userId";
@@ -62,6 +67,11 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
     @Autowired
     private RocketMQTemplate rocketMQTemplate;
 
+    /**
+     * 处理用户抢购秒杀券请求。
+     *
+     * 请求线程只生成订单号并发送 RocketMQ 事务消息，真正的资格校验和 Redis 预扣在本地事务回调中完成。
+     */
     @Override
     public Result seckillVoucher(Long voucherId) {
         // 当前线程里的用户来自登录拦截器，秒杀下单必须基于当前登录用户。
@@ -85,6 +95,11 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
         return Result.ok(orderId);
     }
 
+    /**
+     * 发送秒杀订单事务消息。
+     *
+     * RocketMQ 会先保存半消息，再执行本地 Lua 事务；只有 Lua 返回成功，订单消息才会提交给消费者。
+     */
     public TransactionSendResult sendVoucherOrderInTransaction(VoucherOrder voucherOrder) {
         // 发送半消息后，RocketMQ 会回调本地事务监听器执行 Lua；提交后消费者才能收到订单。
         Message<VoucherOrder> message = MessageBuilder.withPayload(voucherOrder)
@@ -97,6 +112,11 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
         return rocketMQTemplate.sendMessageInTransaction(VOUCHER_ORDER_TOPIC, message, voucherOrder);
     }
 
+    /**
+     * 执行 Redis 秒杀预扣脚本。
+     *
+     * Lua 中一次性完成库存校验、一人一单校验、库存预扣和预扣凭证写入，避免高并发下状态被拆开。
+     */
     public Long executeSeckillScript(VoucherOrder voucherOrder) {
         // Lua 脚本在 Redis 内原子执行，避免高并发下库存校验和一人一单校验被打断。
         return stringRedisTemplate.execute(
@@ -105,27 +125,49 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
                 Collections.emptyList(),
                 voucherOrder.getVoucherId().toString(),
                 voucherOrder.getUserId().toString(),
-                voucherOrder.getId().toString()
+                voucherOrder.getId().toString(),
+                String.valueOf(System.currentTimeMillis())
         );
     }
 
+    /**
+     * 查询 Redis 中是否存在该用户的预扣购买标记。
+     *
+     * 事务消息回查时只能读状态，不能重新执行秒杀 Lua，避免 RocketMQ 回查造成二次扣库存。
+     */
     public Boolean hasReservedOrderInRedis(VoucherOrder voucherOrder) {
         // 事务回查只能读取预扣结果，不能再次执行 Lua，否则可能重复扣减库存。
-        String orderKey = "seckill:order:" + voucherOrder.getVoucherId();
+        String orderKey = RedisConstants.SECKILL_ORDER_KEY + voucherOrder.getVoucherId();
         return stringRedisTemplate.opsForSet().isMember(orderKey, voucherOrder.getUserId().toString());
     }
 
+    /**
+     * 记录秒杀本地事务失败原因。
+     *
+     * 事务监听器和接口线程通过订单 id 临时传递失败信息，便于接口返回库存不足或重复购买。
+     */
     public static void recordSeckillFailMessage(Long orderId, Long result) {
         // 事务监听器和请求线程不在同一个调用栈里，用订单 id 临时保存失败原因给接口返回。
         SECKILL_FAIL_MESSAGES.put(orderId, result != null && result == 1 ? "库存不足" : "不能重复购买");
     }
 
+    /**
+     * 读取并删除秒杀失败原因。
+     *
+     * 失败原因只给本次接口响应使用一次，取出后立刻删除，避免内存里的临时状态长期堆积。
+     */
     private String getAndRemoveSeckillFailMessage(Long orderId) {
         // 失败原因只需要返回一次，取出后立即删除，避免长期占用内存。
         String message = SECKILL_FAIL_MESSAGES.remove(orderId);
         return message == null ? "下单失败" : message;
     }
 
+    /**
+     * 创建数据库秒杀订单。
+     *
+     * Redis 只负责提前挡住超卖和重复请求，数据库这里仍要做最终校验和库存扣减，
+     * 防止重复消息、补单消息或极端并发导致数据库侧出现重复订单或负库存。
+     */
     @Override
     @Transactional
     public void createVoucherOrder(VoucherOrder voucherOrder) {
