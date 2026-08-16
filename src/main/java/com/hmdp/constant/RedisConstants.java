@@ -20,6 +20,8 @@ public class RedisConstants {
     public static final Long LOCK_SHOP_TTL = 10L;
 
     public static final String SECKILL_STOCK_KEY = "seckill:stock:"; //保存秒杀优惠券到Redis
+    public static final String SECKILL_ORDER_KEY = "seckill:order:"; //记录用户已经抢购过的优惠券，防止同一用户重复下单
+    public static final String SECKILL_RESERVED_ORDERS_KEY = "seckill:reserved:orders"; //记录 Redis 已预扣但数据库还未确认的订单，用于宕机后的补偿扫描
     public static final String BLOG_LIKED_KEY = "blog:liked:"; //已经点赞的用户
     public static final String FEED_KEY = "feed:";
     public static final String SHOP_GEO_KEY = "shop:geo:";

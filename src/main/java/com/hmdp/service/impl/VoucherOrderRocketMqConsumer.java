@@ -1,12 +1,9 @@
 package com.hmdp.service.impl;
 
 import com.hmdp.entity.VoucherOrder;
-import com.hmdp.service.IVoucherOrderService;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.rocketmq.spring.annotation.RocketMQMessageListener;
 import org.apache.rocketmq.spring.core.RocketMQListener;
-import org.redisson.api.RLock;
-import org.redisson.api.RedissonClient;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
@@ -17,31 +14,25 @@ import org.springframework.stereotype.Component;
  */
 @Slf4j
 @Component
-@RocketMQMessageListener(topic = VoucherOrderServiceImpl.VOUCHER_ORDER_TOPIC, consumerGroup = "group1")
+@RocketMQMessageListener(topic = VoucherOrderServiceImpl.VOUCHER_ORDER_TOPIC, consumerGroup = VoucherOrderServiceImpl.VOUCHER_ORDER_CONSUMER_GROUP)
 public class VoucherOrderRocketMqConsumer implements RocketMQListener<VoucherOrder> {
 
     @Autowired
-    private RedissonClient redissonClient;
-    @Autowired
-    private IVoucherOrderService voucherOrderService;
+    private VoucherOrderCompensationService voucherOrderCompensationService;
 
+    /**
+     * 消费秒杀订单消息。
+     *
+     * 消息能到这里说明 RocketMQ 事务消息已经提交，Redis 已经完成库存预扣。
+     * 这里不直接写散落逻辑，而是交给补偿服务统一完成落库、确认和预扣凭证清理。
+     */
     @Override
     public void onMessage(VoucherOrder voucherOrder) {
         // 只有事务消息提交后才会进入这里，因此能到这里的订单已经完成 Redis 预扣。
-        Long userId = voucherOrder.getUserId();
-        // 按用户维度加锁，避免同一用户的重复消息并发落库。
-        RLock lock = redissonClient.getLock("lock:order:" + userId);
-        boolean isLock = lock.tryLock();
-        if (!isLock) {
-            // 拿不到锁说明同一用户已有订单正在处理，直接结束本次重复消费。
-            log.error("不允许重复下单");
-            return;
-        }
-        try {
-            // 订单落库和数据库库存扣减仍走 Service 事务方法，失败时交给 RocketMQ 重试。
-            voucherOrderService.createVoucherOrder(voucherOrder);
-        } finally {
-            lock.unlock();
+        // 订单创建、落库确认和预扣凭证清理由补偿服务统一处理，避免正常消费和补偿扫描各写一套判断逻辑。
+        if (!voucherOrderCompensationService.confirmConsumedOrder(voucherOrder)) {
+            // 抛出异常让 RocketMQ 继续重试，最终仍失败时消息会进入死信队列，由死信消费者回滚 Redis 预扣。
+            throw new IllegalStateException("秒杀订单未成功落库，等待 RocketMQ 重试，orderId=" + voucherOrder.getId());
         }
     }
 }
