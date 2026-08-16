@@ -1,17 +1,17 @@
 server:
-  port: 8081
+  port: ${SERVER_PORT:8081}
 spring:
   application:
     name: hmdp
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
-    url: jdbc:mysql://127.0.0.1:3306/hmdp?
-    username: root
-    password: 123456
+    url: ${MYSQL_URL:jdbc:mysql://127.0.0.1:3306/hmdp?}
+    username: ${MYSQL_USERNAME:root}
+    password: ${MYSQL_PASSWORD:123456}
   redis:
-    host: 192.168.88.128
-    port: 6379
-    password: 123456
+    host: ${REDIS_HOST:192.168.88.128}
+    port: ${REDIS_PORT:6379}
+    password: ${REDIS_PASSWORD:123456}
     lettuce:
       pool:
         max-active: 10
@@ -23,9 +23,9 @@ spring:
 mybatis-plus:
   type-aliases-package: com.hmdp.entity # 别名扫描包
 rocketmq:
-  name-server: 127.0.0.1:9876
+  name-server: ${ROCKETMQ_NAME_SERVER:127.0.0.1:9876}
   producer:
-    group: group1
+    group: ${ROCKETMQ_PRODUCER_GROUP:group1}
 logging:
   level:
-    com.hmdp: debug
+    com.hmdp: ${LOG_LEVEL_HMDP:debug}
