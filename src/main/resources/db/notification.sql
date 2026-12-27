@@ -1,0 +1,21 @@
+CREATE TABLE IF NOT EXISTS tb_order_notification (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    order_id BIGINT NOT NULL,
+    user_id BIGINT NOT NULL,
+    voucher_id BIGINT NOT NULL,
+    channel VARCHAR(16) NOT NULL,
+    title VARCHAR(96) NOT NULL,
+    content VARCHAR(255) NOT NULL,
+    created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    retry_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    attempts INT UNSIGNED NOT NULL DEFAULT 0,
+    published_at DATETIME(3) NULL,
+    delivered_at DATETIME(3) NULL,
+    read_at DATETIME(3) NULL,
+    last_error VARCHAR(128) NULL,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_order_channel (order_id, channel),
+    KEY idx_notification_retry (delivered_at, retry_at, id),
+    KEY idx_notification_user (user_id, channel, delivered_at, id),
+    KEY idx_notification_unread (user_id, channel, read_at, delivered_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

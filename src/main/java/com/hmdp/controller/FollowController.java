@@ -36,4 +36,30 @@ public class FollowController {
     public Result common(@PathVariable("id") Long id){
         return followService.followCommons(id);
     }
+
+    /**
+     * 返回个人主页展示的关注和粉丝人数。
+     */
+    @GetMapping("/counts/{id}")
+    public Result counts(@PathVariable("id") long userId) {
+        return followService.followCounts(userId);
+    }
+
+    /**
+     * 分页查询该用户关注的人。
+     */
+    @GetMapping("/following/{id}")
+    public Result following(@PathVariable("id") long userId,
+                            @RequestParam(defaultValue = "1") int current) {
+        return followService.followList(userId, false, current);
+    }
+
+    /**
+     * 分页查询关注该用户的人。
+     */
+    @GetMapping("/followers/{id}")
+    public Result followers(@PathVariable("id") long userId,
+                            @RequestParam(defaultValue = "1") int current) {
+        return followService.followList(userId, true, current);
+    }
 }

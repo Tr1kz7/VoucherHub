@@ -169,6 +169,11 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
 
     }
 
+    /**
+     * 从当前用户的关注动态中按发布时间倒序滚动查询。
+     *
+     * max 为上一页最早的时间，offset 为该时间下已返回的笔记数，用于处理同一毫秒发布的多条笔记。
+     */
     @Override
     public Result queryBlogOfFollow(Long max, Integer offset) {
         Long userId = UserHolder.getUser().getId();
@@ -201,7 +206,8 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
         }
 
         ScrollResult r = new ScrollResult();
-        r.setOffset(offset);
+        // 本页结束时间仍在同一毫秒时累加偏移量，时间变化时从新的结束时间重新计数。
+        r.setOffset(minTime == max ? offset + offsetIndex : offsetIndex);
         r.setMinTime(minTime);
         r.setList(blogs);
         return Result.ok(r);

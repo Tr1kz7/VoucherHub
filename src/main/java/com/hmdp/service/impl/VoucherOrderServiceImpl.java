@@ -1,5 +1,7 @@
 package com.hmdp.service.impl;
 
+import com.hmdp.notification.OrderNotificationService;
+
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.hmdp.constant.RedisConstants;
 import com.hmdp.dto.Result;
@@ -35,6 +37,8 @@ import java.util.concurrent.ConcurrentHashMap;
 @Service
 @Slf4j
 public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, VoucherOrder> implements IVoucherOrderService {
+    @Autowired
+    private OrderNotificationService orderNotifications;
 
     // 生产者和消费者共用同一个 topic 常量，避免字符串写错导致消息发出后无人消费。
     public static final String VOUCHER_ORDER_TOPIC = "voucher-order-topic";
@@ -167,6 +171,7 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
      *
      * Redis 只负责提前挡住超卖和重复请求，数据库这里仍要做最终校验和库存扣减，
      * 防止重复消息、补单消息或极端并发导致数据库侧出现重复订单或负库存。
+     * 正常消费和定时补单共用这个入口，只有本次成功创建的新订单才会写入通知任务。
      */
     @Override
     @Transactional
@@ -192,6 +197,10 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
         }
 
         // 库存扣减成功后保存订单，方法整体由 Spring 事务保证原子性。
-        save(voucherOrder);
+        if (!save(voucherOrder)) {
+            throw new IllegalStateException("秒杀订单保存失败");
+        }
+        // 待投递任务与订单在同一个事务中提交，通知记录写入失败时订单和扣减也一起回滚。
+        orderNotifications.recordOrderCreated(voucherOrder);
     }
 }

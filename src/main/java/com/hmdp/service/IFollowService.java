@@ -19,4 +19,8 @@ public interface IFollowService extends IService<Follow> {
     Result isFollow(Long followUserId);
 
     Result followCommons(Long id);
+
+    Result followCounts(long userId);
+
+    Result followList(long userId, boolean followers, int current);
 }
