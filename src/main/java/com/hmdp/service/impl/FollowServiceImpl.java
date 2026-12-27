@@ -2,6 +2,8 @@ package com.hmdp.service.impl;
 
 import cn.hutool.core.bean.BeanUtil;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.hmdp.constant.SystemConstants;
 import com.hmdp.dto.Result;
 import com.hmdp.dto.UserDTO;
 import com.hmdp.entity.Follow;
@@ -87,5 +89,24 @@ public class FollowServiceImpl extends ServiceImpl<FollowMapper, Follow> impleme
                 .map(user -> BeanUtil.copyProperties(user, UserDTO.class))
                 .collect(Collectors.toList());
         return Result.ok(users);
+    }
+
+    /**
+     * 查询关注和粉丝人数，使用与列表相同的关注关系口径。
+     */
+    @Override
+    public Result followCounts(long userId) {
+        return Result.ok(baseMapper.selectFollowCounts(userId));
+    }
+
+    /**
+     * 分页查询指定用户的关注对象或粉丝，按最近一次关注排序。
+     */
+    @Override
+    public Result followList(long userId, boolean followers, int current) {
+        Page<UserDTO> page = new Page<>(Math.max(1, current), SystemConstants.MAX_PAGE_SIZE);
+        return Result.ok(followers
+                ? baseMapper.selectFollowers(page, userId)
+                : baseMapper.selectFollowing(page, userId));
     }
 }

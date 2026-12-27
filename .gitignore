@@ -34,3 +34,9 @@ build/
 
 # Local review notes
 PROJECT_ISSUES.md
+
+# Local service credentials, imported data, and frontend build output
+/deploy/.env
+/deploy/data/
+/frontend/node_modules/
+/frontend/dist/

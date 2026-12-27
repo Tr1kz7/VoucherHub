@@ -1,17 +1,27 @@
 server:
   port: ${SERVER_PORT:8081}
 spring:
+  servlet:
+    multipart:
+      max-file-size: 5MB
+      max-request-size: 6MB
+  task:
+    scheduling:
+      pool:
+        size: 2
   application:
     name: hmdp
   datasource:
+    initialization-mode: always
+    schema: classpath:db/notification.sql
     driver-class-name: com.mysql.cj.jdbc.Driver
-    url: ${MYSQL_URL:jdbc:mysql://127.0.0.1:3306/hmdp?}
-    username: ${MYSQL_USERNAME:root}
-    password: ${MYSQL_PASSWORD:123456}
+    url: ${MYSQL_URL:jdbc:mysql://127.0.0.1:3307/hmdp?serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false&characterEncoding=UTF-8}
+    username: ${MYSQL_USERNAME:hmdp}
+    password: ${MYSQL_PASSWORD:}
   redis:
-    host: ${REDIS_HOST:192.168.88.128}
+    host: ${REDIS_HOST:127.0.0.1}
     port: ${REDIS_PORT:6379}
-    password: ${REDIS_PASSWORD:123456}
+    password: ${REDIS_PASSWORD:}
     lettuce:
       pool:
         max-active: 10
