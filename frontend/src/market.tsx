@@ -150,7 +150,7 @@ function VoucherCard({ voucher }: { voucher: Voucher }) {
       <h3>{voucher.title}</h3><p>{voucher.subTitle}</p>
       {voucher.rules && <details><summary>使用规则</summary><p className="preserve-lines">{voucher.rules}</p></details>}
       {voucher.type === 1 && <small>{dateTime(voucher.beginTime)} 至 {dateTime(voucher.endTime)} · 剩余 {voucher.stock ?? 0} 张</small>}
-      {order && <p className="success" role="status">订单已受理，编号 {order}。<Link to="/inbox">查看站内信</Link></p>}
+      {order && <p className="success" role="status">订单已受理，编号 {order}。<Link to="/inbox">查看通知</Link></p>}
       {error && <p className="error" role="alert">{error}</p>}
     </div>
     {voucher.type === 1 && <button className="button" onClick={buy} disabled={busy || Boolean(unavailable || order)}>

@@ -3,6 +3,7 @@ package com.hmdp.notification;
 import com.hmdp.entity.VoucherOrder;
 import lombok.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
@@ -16,6 +17,7 @@ import java.util.List;
 @Service
 public class OrderNotificationService {
     public static final String TOPIC = "hmdp-notification-inbox";
+    private static final int RETENTION_BATCH_SIZE = 500;
 
     private final JdbcTemplate jdbc;
 
@@ -90,7 +92,8 @@ public class OrderNotificationService {
     public List<InboxMessage> inbox(long userId, Long beforeId) {
         return jdbc.query("SELECT id, order_id, voucher_id, title, content, delivered_at, read_at "
                         + "FROM tb_order_notification WHERE user_id = ? AND channel = 'INBOX' "
-                        + "AND delivered_at IS NOT NULL AND (? IS NULL OR id < ?) ORDER BY id DESC LIMIT 20",
+                        + "AND delivered_at IS NOT NULL AND deleted_at IS NULL "
+                        + "AND (? IS NULL OR id < ?) ORDER BY id DESC LIMIT 20",
                 (result, row) -> new InboxMessage(
                         result.getString("id"), result.getString("order_id"), result.getString("voucher_id"),
                         result.getString("title"), result.getString("content"),
@@ -104,7 +107,8 @@ public class OrderNotificationService {
      */
     public long unreadCount(long userId) {
         return jdbc.queryForObject("SELECT COUNT(*) FROM tb_order_notification "
-                        + "WHERE user_id = ? AND channel = 'INBOX' AND delivered_at IS NOT NULL AND read_at IS NULL",
+                        + "WHERE user_id = ? AND channel = 'INBOX' "
+                        + "AND delivered_at IS NOT NULL AND deleted_at IS NULL AND read_at IS NULL",
                 Long.class, userId);
     }
 
@@ -114,7 +118,26 @@ public class OrderNotificationService {
     public void markRead(long userId, long id) {
         jdbc.update("UPDATE tb_order_notification SET read_at = CURRENT_TIMESTAMP(3) "
                         + "WHERE id = ? AND user_id = ? AND channel = 'INBOX' "
-                        + "AND delivered_at IS NOT NULL AND read_at IS NULL", id, userId);
+                        + "AND delivered_at IS NOT NULL AND deleted_at IS NULL AND read_at IS NULL", id, userId);
+    }
+
+    public boolean deleteRead(long userId, long id) {
+        return jdbc.update("UPDATE tb_order_notification SET deleted_at = CURRENT_TIMESTAMP(3) "
+                        + "WHERE id = ? AND user_id = ? AND channel = 'INBOX' "
+                        + "AND delivered_at IS NOT NULL AND read_at IS NOT NULL AND deleted_at IS NULL",
+                id, userId) == 1;
+    }
+
+    /** 按数据库日期清理过期的已送达记录。尚未送达的任务仍由发布器重试。 */
+    @Scheduled(initialDelay = 10_000, fixedDelay = 3_600_000)
+    public void purgeExpiredInboxMessages() {
+        int deleted;
+        do {
+            deleted = jdbc.update("DELETE FROM tb_order_notification "
+                            + "WHERE channel = 'INBOX' AND delivered_at IS NOT NULL "
+                            + "AND created_at < CURRENT_DATE - INTERVAL 180 DAY "
+                            + "ORDER BY created_at, id LIMIT ?", RETENTION_BATCH_SIZE);
+        } while (deleted == RETENTION_BATCH_SIZE);
     }
 
     /**

@@ -2,6 +2,7 @@ package com.hmdp.notification;
 
 import com.hmdp.dto.Result;
 import com.hmdp.utils.UserHolder;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -12,7 +13,7 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * 站内信接口。
  *
- * 从登录上下文取得用户 ID，列表、未读数和已读操作都限定在当前用户范围内。
+ * 从登录上下文取得用户 ID，查询和更新都限定在当前用户范围内。
  */
 @RestController
 @RequestMapping("/inbox")
@@ -46,5 +47,11 @@ public class InboxController {
     public Result markRead(@PathVariable long id) {
         notifications.markRead(UserHolder.getUser().getId(), id);
         return Result.ok();
+    }
+
+    @DeleteMapping("/{id}")
+    public Result deleteRead(@PathVariable long id) {
+        boolean deleted = notifications.deleteRead(UserHolder.getUser().getId(), id);
+        return deleted ? Result.ok() : Result.fail("没有可删除的已读消息");
     }
 }

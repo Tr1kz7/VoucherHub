@@ -177,7 +177,7 @@ export function AccountPage({ details = false }: { details?: boolean }) {
     <LoadState result={user}>{(person) => <UserCard user={person} info={info.data} counts={counts.data} own />}</LoadState>
     {!details && <>
       <div className="account-actions profile-actions">
-        <Link className="button" to="/inbox"><Bell size={18} />站内信 {unread.data ? <span className="badge">{unread.data}</span> : null}</Link>
+        <Link className="button" to="/inbox"><Bell size={18} />通知 {unread.data ? <span className="badge">{unread.data}</span> : null}</Link>
         <Link className="button secondary" to="/blogs/new"><Pencil size={17} />发布笔记</Link>
         <Link className="button secondary" to="/me/details">个人资料</Link>
         <button className="button secondary" onClick={logout}><LogOut size={16} />退出登录</button>
@@ -216,12 +216,14 @@ export function InboxPage() {
   const unread = useResource<number>('/inbox/unread-count')
   const [extra, setExtra] = useState<InboxMessage[]>([])
   const [read, setRead] = useState<Record<string, string>>({})
+  const [deletedIds, setDeletedIds] = useState(() => new Set<string>())
   const [finished, setFinished] = useState(false)
   const [busy, setBusy] = useState(false)
   const [pendingId, setPendingId] = useState<string>()
   const [error, setError] = useState('')
-  const messages = [...(first.data || []), ...extra]
-  const last = messages[messages.length - 1]
+  const loadedMessages = [...(first.data || []), ...extra]
+  const last = loadedMessages[loadedMessages.length - 1]
+  const messages = loadedMessages.filter((message) => !deletedIds.has(message.id))
 
   async function more() {
     if (!last) return
@@ -245,8 +247,19 @@ export function InboxPage() {
     } catch (error) { setError(errorText(error)) }
     finally { setPendingId(undefined) }
   }
+
+  async function remove(item: InboxMessage) {
+    setPendingId(item.id)
+    setError('')
+    try {
+      await api(`/inbox/${item.id}`, { method: 'DELETE' })
+      setDeletedIds((current) => new Set(current).add(item.id))
+    } catch (error) { setError(errorText(error)) }
+    finally { setPendingId(undefined) }
+  }
+
   return <>
-    <PageHeading title="站内信" back="/me">
+    <PageHeading title="通知" back="/me">
       {Boolean(unread.data) && <span className="unread-count">{unread.data} 条未读</span>}
     </PageHeading>
     <LoadState result={first}>{() => messages.length ? <div className="stack inbox-list">
@@ -255,12 +268,15 @@ export function InboxPage() {
         return <article key={message.id} className={`panel inbox-item ${readAt ? '' : 'unread'}`}>
           <span className="inbox-icon"><Bell size={21} /></span>
           <div><h2>{message.title}</h2><p>{message.content}</p><time dateTime={message.deliveredAt}>{dateTime(message.deliveredAt)}</time></div>
-          {readAt ? <span className="muted"><Check size={16} />已读</span> :
+          {readAt ? <div className="inbox-actions">
+            <span className="muted"><Check size={16} />已读</span>
+            <button className="button secondary" disabled={pendingId !== undefined} onClick={() => remove(message)}>{pendingId === message.id ? '删除中…' : '删除'}</button>
+          </div> :
             <button className="button secondary" disabled={pendingId !== undefined} onClick={() => mark(message)}>{pendingId === message.id ? '保存中…' : '标记已读'}</button>}
         </article>
       })}
-    </div> : <p className="muted" role="status">暂无站内信</p>}</LoadState>
+    </div> : <p className="muted" role="status">暂无通知</p>}</LoadState>
     {error && <p className="error" role="alert">{error}</p>}
-    {!finished && messages.length >= 20 && <div className="pagination"><button className="button secondary" disabled={busy} onClick={more}>{busy ? '加载中…' : '加载更多'}</button></div>}
+    {!finished && loadedMessages.length >= 20 && <div className="pagination"><button className="button secondary" disabled={busy} onClick={more}>{busy ? '加载中…' : '加载更多'}</button></div>}
   </>
 }

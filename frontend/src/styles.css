@@ -160,7 +160,8 @@ svg { flex: none; }
 .inbox-item h2 { font-size: 16px; margin-bottom: 5px; }
 .inbox-item p { overflow-wrap: anywhere; }
 .inbox-item time { display: block; margin-top: 6px; font-size: 13px; color: var(--muted); }
-.inbox-item > .muted { display: flex; align-items: center; gap: 5px; font-size: 13px; }
+.inbox-actions { display: flex; align-items: center; gap: 12px; }
+.inbox-actions .muted { display: flex; align-items: center; gap: 5px; font-size: 13px; white-space: nowrap; }
 .inbox-icon { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 11px; background: var(--accent-soft); color: var(--accent-dark); }
 
 @media (max-width: 850px) {
@@ -208,5 +209,5 @@ svg { flex: none; }
   .profile-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .profile-actions .button { min-height: 44px; padding-inline: 7px; }
   .inbox-item { grid-template-columns: auto 1fr; align-items: start; gap: 10px; }
-  .inbox-item > .button, .inbox-item > .muted { grid-column: 2; justify-self: start; }
+  .inbox-item > .button, .inbox-actions { grid-column: 2; justify-self: start; }
 }

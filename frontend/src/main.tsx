@@ -13,7 +13,7 @@ const navigation = [
   { to: '/', title: '发现', icon: Compass },
   { to: '/shops', title: '商户', icon: Store },
   { to: '/blogs/new', title: '发布', icon: PencilLine },
-  { to: '/inbox', title: '站内信', icon: Bell },
+  { to: '/inbox', title: '通知', icon: Bell },
   { to: '/me', title: '我的', icon: UserRound },
 ]
 
