@@ -130,14 +130,14 @@ public class VoucherOrderCompensationService {
      * 如果预扣凭证已经不存在，说明补偿任务已经处理过，当前迟到消息不能再落库。
      */
     public boolean confirmConsumedOrder(VoucherOrder voucherOrder) {
-        // 正常消费、扫描补偿、死信回滚都按用户串行，避免同一用户的订单被两个线程同时补单或回滚。
-        return executeWithUserLock(voucherOrder, () -> doConfirmConsumedOrder(voucherOrder));
+        // 同一用户对同一张券的消费和补偿串行处理，避免落库与回滚交叉执行。
+        return executeWithUserVoucherLock(voucherOrder, () -> doConfirmConsumedOrder(voucherOrder));
     }
 
     /**
      * 执行正常消费确认的具体业务分支。
      *
-     * 外层方法已经拿到用户锁，这里只关注数据库订单、Redis 预扣凭证和落库结果之间的状态转换。
+     * 外层方法已经拿到用户和优惠券对应的锁，这里只处理订单与预扣凭证的状态转换。
      */
     private boolean doConfirmConsumedOrder(VoucherOrder voucherOrder) {
         if (existsVoucherOrder(voucherOrder)) {
@@ -166,7 +166,7 @@ public class VoucherOrderCompensationService {
      */
     public boolean makeUpOrRollbackReservedOrder(VoucherOrder voucherOrder) {
         // 扫描器和主消费者共用同一把锁，防止订单刚在创建时又被扫描器判定为超时预扣。
-        return executeWithUserLock(voucherOrder, () -> doMakeUpOrRollbackReservedOrder(voucherOrder));
+        return executeWithUserVoucherLock(voucherOrder, () -> doMakeUpOrRollbackReservedOrder(voucherOrder));
     }
 
     /**
@@ -204,7 +204,7 @@ public class VoucherOrderCompensationService {
      */
     public boolean rollbackDeadLetterOrder(VoucherOrder voucherOrder) {
         // 死信处理也要先进同一把锁，避免主消费者最后一次重试正在落库时被提前回滚 Redis 预扣。
-        return executeWithUserLock(voucherOrder, () -> doRollbackDeadLetterOrder(voucherOrder));
+        return executeWithUserVoucherLock(voucherOrder, () -> doRollbackDeadLetterOrder(voucherOrder));
     }
 
     /**
@@ -224,16 +224,19 @@ public class VoucherOrderCompensationService {
     }
 
     /**
-     * 按用户维度串行执行订单补偿动作。
+     * 按用户和优惠券维度串行执行订单补偿动作。
      *
-     * 正常消费、补单扫描、死信回滚共用这把锁，避免同一用户订单在多个恢复入口里并发交叉。
+     * 正常消费、补单扫描、死信回滚对同一用户和同一张券使用同一把锁。
+     * 同一用户抢购不同优惠券时，各自使用独立的锁。
      */
-    protected boolean executeWithUserLock(VoucherOrder voucherOrder, Supplier<Boolean> action) {
-        RLock lock = redissonClient.getLock("lock:order:" + voucherOrder.getUserId());
+    protected boolean executeWithUserVoucherLock(VoucherOrder voucherOrder, Supplier<Boolean> action) {
+        Long userId = voucherOrder.getUserId();
+        Long voucherId = voucherOrder.getVoucherId();
+        RLock lock = redissonClient.getLock("lock:order:" + userId + ":" + voucherId);
         boolean locked = lock.tryLock();
         if (!locked) {
-            // 拿不到锁说明同一用户的订单还在处理，当前任务先失败退出，交给 RocketMQ 重试或扫描器下一轮再处理。
-            throw new IllegalStateException("同一用户秒杀订单正在处理中，userId=" + voucherOrder.getUserId());
+            // 当前任务先失败退出，交给 RocketMQ 重试或扫描器下一轮再处理。
+            throw new IllegalStateException("秒杀订单正在处理中，userId=" + userId + "，voucherId=" + voucherId);
         }
         try {
             return action.get();

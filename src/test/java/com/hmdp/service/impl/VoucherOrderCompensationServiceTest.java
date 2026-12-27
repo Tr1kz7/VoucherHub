@@ -4,21 +4,73 @@ import com.hmdp.constant.RedisConstants;
 import com.hmdp.entity.VoucherOrder;
 import com.hmdp.service.IVoucherOrderService;
 import org.junit.jupiter.api.Test;
+import org.redisson.api.RLock;
+import org.redisson.api.RedissonClient;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ZSetOperations;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class VoucherOrderCompensationServiceTest {
+
+    @Test
+    void consumerScannerAndDeadLetterUseSameLockForSameUserAndVoucher() {
+        TestableVoucherOrderCompensationService service = new TestableVoucherOrderCompensationService();
+        service.existsResults.add(true);
+        service.existsResults.add(true);
+        service.existsResults.add(true);
+        service.existsResults.add(true);
+        VoucherOrder order = voucherOrder();
+        VoucherOrder anotherOrderForSameVoucher = voucherOrder();
+        anotherOrderForSameVoucher.setId(4L);
+        VoucherOrder anotherVoucher = voucherOrder();
+        anotherVoucher.setVoucherId(5L);
+
+        service.confirmConsumedOrder(order);
+        service.makeUpOrRollbackReservedOrder(anotherOrderForSameVoucher);
+        service.rollbackDeadLetterOrder(order);
+        service.confirmConsumedOrder(anotherVoucher);
+
+        verify(service.mockRedissonClient, times(3)).getLock("lock:order:2:3");
+        verify(service.mockRedissonClient).getLock("lock:order:2:5");
+    }
+
+    @Test
+    void consumerClearsReservationAfterDatabaseConfirmation() {
+        TestableVoucherOrderCompensationService service = new TestableVoucherOrderCompensationService();
+        service.existsResults.add(false);
+        service.existsResults.add(true);
+        VoucherOrder order = voucherOrder();
+
+        assertTrue(service.confirmConsumedOrder(order));
+
+        assertEquals(1, service.createCount);
+        assertEquals(1, service.clearCount);
+    }
+
+    @Test
+    void scannerClearsReservationWithoutRecreatingExistingOrder() {
+        TestableVoucherOrderCompensationService service = new TestableVoucherOrderCompensationService();
+        service.existsResults.add(true);
+        VoucherOrder order = voucherOrder();
+
+        assertTrue(service.makeUpOrRollbackReservedOrder(order));
+
+        assertEquals(0, service.createCount);
+        assertEquals(1, service.clearCount);
+    }
 
     @Test
     void buildAndParseReservedOrderMemberUseSameOrderFields() {
@@ -38,7 +90,7 @@ class VoucherOrderCompensationServiceTest {
     void clearReservedOrderRemovesRedisZSetMember() {
         StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
         ZSetOperations<String, String> zSetOperations = mock(ZSetOperations.class);
-        org.mockito.Mockito.when(redisTemplate.opsForZSet()).thenReturn(zSetOperations);
+        when(redisTemplate.opsForZSet()).thenReturn(zSetOperations);
         VoucherOrderCompensationService service = new VoucherOrderCompensationService();
         service.setStringRedisTemplate(redisTemplate);
         service.setVoucherOrderService(mock(IVoucherOrderService.class));
@@ -113,6 +165,7 @@ class VoucherOrderCompensationServiceTest {
     }
 
     private static class TestableVoucherOrderCompensationService extends VoucherOrderCompensationService {
+        private final RedissonClient mockRedissonClient = mock(RedissonClient.class);
         private final List<Boolean> existsResults = new ArrayList<>();
         private int createCount;
         private int clearCount;
@@ -124,6 +177,10 @@ class VoucherOrderCompensationServiceTest {
         }
 
         TestableVoucherOrderCompensationService(StringRedisTemplate redisTemplate) {
+            RLock lock = mock(RLock.class);
+            when(lock.tryLock()).thenReturn(true);
+            when(mockRedissonClient.getLock(anyString())).thenReturn(lock);
+            ReflectionTestUtils.setField(this, "redissonClient", mockRedissonClient);
             setStringRedisTemplate(redisTemplate);
             setVoucherOrderService(mock(IVoucherOrderService.class));
         }
@@ -141,11 +198,6 @@ class VoucherOrderCompensationServiceTest {
         @Override
         public boolean hasReservedOrder(VoucherOrder voucherOrder) {
             return reservedOrderExists;
-        }
-
-        @Override
-        protected boolean executeWithUserLock(VoucherOrder voucherOrder, Supplier<Boolean> action) {
-            return action.get();
         }
 
         @Override
