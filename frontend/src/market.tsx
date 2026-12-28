@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { ArrowRight, Clock3, Heart, MapPin, Navigation, Star, Ticket } from 'lucide-react'
-import { api, dateTime, errorText, imageUrl, money, query, splitImages, type Blog, type Page, type Shop, type ShopType, type Voucher } from './api'
+import { api, dateTime, errorText, formatVoucherRules, imageUrl, money, query, splitImages, type Blog, type Page, type Shop, type ShopType, type Voucher, type VoucherOrderReceipt } from './api'
 import { useSession } from './session'
+import { ReturnVoucher } from './vouchers'
 import { BlogCard, Empty, LoadState, PageHeading, Photo, SearchBox, ShopCard, useLoginRedirect, useResource } from './ui'
 
 export function LikeButton({ blog }: { blog: Blog }) {
@@ -36,22 +37,8 @@ export function HomePage() {
   const [page, setPage] = useState(1)
   const types = useResource<ShopType[]>('/shop-type/list')
   const blogs = useResource<Blog[]>(query('/blog/hot', { current: page }))
-  const shops = useResource<Shop[]>(query('/shop/of/name', { current: 1 }))
-  const featured = shops.data?.find((shop) => splitImages(shop.images).length)
 
   return <>
-    <section className="hero">
-      <div className="hero-content">
-        <span className="location"><MapPin size={16} /> 杭州</span>
-        <h1>发现身边<br />值得去的好店</h1>
-        <SearchBox large />
-      </div>
-      {featured ? <Link className="hero-media" to={`/shops/${featured.id}`} aria-label={featured.name}>
-        <Photo src={splitImages(featured.images)[0]} />
-        <span className="hero-caption">{featured.name}<ArrowRight size={16} /></span>
-      </Link> : <div className="hero-media hero-empty" />}
-    </section>
-
     <LoadState result={types}>{(items) => items.length ? (
       <nav className="category-list" aria-label="商户分类">
         {items.map((type) => <Link key={type.id} to={query('/shops', { type: type.id })}>
@@ -59,6 +46,8 @@ export function HomePage() {
         </Link>)}
       </nav>
     ) : <Empty text="暂无商户分类" />}</LoadState>
+
+    <div className="home-search"><SearchBox /></div>
 
     <section className="section">
       <div className="section-heading"><h2>热门探店</h2><Link className="text-button" to="/blogs/new">发布笔记<ArrowRight size={16} /></Link></div>
@@ -125,44 +114,98 @@ export function ShopListPage() {
   </>
 }
 
-function VoucherCard({ voucher }: { voucher: Voucher }) {
+const voucherOrderStatuses: Record<number, string> = {
+  1: '已领取', 2: '已核销', 3: '已退券', 4: '已过期',
+}
+
+type VoucherActions = { onReturned: (message: string) => void; onClaim: () => void }
+
+function VoucherCard({ voucher, now, onReturned, onClaim }: { voucher: Voucher; now: number } & VoucherActions) {
   const { signedIn } = useSession()
   const login = useLoginRedirect()
   const [busy, setBusy] = useState(false)
-  const [order, setOrder] = useState('')
+  const [claimReceipt, setClaimReceipt] = useState<VoucherOrderReceipt>()
+  const [accepted, setAccepted] = useState(false)
   const [error, setError] = useState('')
+  const seckill = voucher.type === 1
+  const normal = voucher.type === 0
+  const status = claimReceipt?.status ?? voucher.orderStatus
+  const returnOrderId = claimReceipt?.orderId ?? voucher.returnOrderId
+  const currentLabel = status != null && status !== 3
+    ? voucherOrderStatuses[status] || '领取状态已更新' : ''
+  const orderLabel = signedIn ? (accepted ? '领取已受理' : currentLabel) : ''
+  const stock = voucher.stock
   const start = voucher.beginTime ? +new Date(voucher.beginTime) : -Infinity
   const end = voucher.endTime ? +new Date(voucher.endTime) : Infinity
-  const unavailable = start > Date.now() ? '未开始' : end < Date.now() ? '已结束' : (voucher.stock ?? 0) <= 0 ? '已抢完' : ''
-  async function buy() {
+  const seckillUnavailable = start > now ? '未开始' : end <= now ? '已结束' : (stock ?? 0) <= 0 ? '已抢完' : ''
+  const normalUnavailable = stock != null && stock <= 0
+  const unavailable = seckill ? seckillUnavailable : normalUnavailable ? '已领完' : ''
+  const buttonLabel = seckill ? '免费抢领' : '免费领取'
+  async function claim() {
     if (!signedIn) { login(); return }
+    onClaim()
     setBusy(true)
     setError('')
     try {
-      const id = await api<string | number>(`/voucher-order/seckill/${voucher.id}`, { method: 'POST' })
-      setOrder(String(id))
+      if (seckill) {
+        await api(`/voucher-order/seckill/${voucher.id}`, { method: 'POST' })
+        setAccepted(true)
+      } else {
+        const receipt = await api<VoucherOrderReceipt>(`/voucher-order/normal/${voucher.id}`, { method: 'POST' })
+        setClaimReceipt(receipt)
+      }
     } catch (error) { setError(errorText(error)) }
     finally { setBusy(false) }
   }
   return <article className="voucher-card">
-    <div className="voucher-price"><Ticket size={22} /><strong>¥{money(voucher.payValue)}</strong><span>抵 ¥{money(voucher.actualValue)}</span></div>
+    <div className="voucher-price"><Ticket size={22} /><strong>¥{money(voucher.actualValue)}</strong><span>抵扣金额</span></div>
     <div className="voucher-content">
-      <h3>{voucher.title}</h3><p>{voucher.subTitle}</p>
-      {voucher.rules && <details><summary>使用规则</summary><p className="preserve-lines">{voucher.rules}</p></details>}
-      {voucher.type === 1 && <small>{dateTime(voucher.beginTime)} 至 {dateTime(voucher.endTime)} · 剩余 {voucher.stock ?? 0} 张</small>}
-      {order && <p className="success" role="status">订单已受理，编号 {order}。<Link to="/inbox">查看通知</Link></p>}
+      <div className="voucher-heading">
+        <h3>{voucher.title}</h3>
+        {voucher.subTitle && <p>{voucher.subTitle}</p>}
+      </div>
+      {voucher.rules && <details><summary>使用规则</summary><p className="preserve-lines">{formatVoucherRules(voucher.rules)}</p></details>}
+      {voucher.validUntil && <small>使用截止 {dateTime(voucher.validUntil)}</small>}
+      {seckill && <small>抢领时间 {dateTime(voucher.beginTime)} 至 {dateTime(voucher.endTime)}</small>}
+      <div className="voucher-actions">
+        {signedIn && status === 1 && returnOrderId && <ReturnVoucher orderId={returnOrderId} title={voucher.title} onReturned={onReturned} />}
+        {orderLabel && seckill && <Link className="text-button" to="/inbox">查看通知</Link>}
+        {(accepted || status === 1) && <Link className="text-button" to="/wallet">查看券包</Link>}
+        {(seckill || normal) && <button className="button" onClick={claim} disabled={busy || Boolean(orderLabel || unavailable)}>
+          {orderLabel || (busy ? '领取中…' : unavailable || buttonLabel)}
+        </button>}
+      </div>
       {error && <p className="error" role="alert">{error}</p>}
     </div>
-    {voucher.type === 1 && <button className="button" onClick={buy} disabled={busy || Boolean(unavailable || order)}>
-      {order ? '已受理' : busy ? '提交中…' : unavailable || '立即抢购'}
-    </button>}
   </article>
+}
+
+function VoucherList({ items, onReturned, onClaim }: { items: Voucher[] } & VoucherActions) {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    // 整个列表共用一个定时器，只在下一次活动状态变化时更新。
+    let next = Infinity
+    for (const item of items) {
+      for (const time of [Date.parse(item.validUntil ?? ''), Date.parse(item.beginTime ?? ''), Date.parse(item.endTime ?? ''), item.hideAt]) {
+        if (time != null && time > now) next = Math.min(next, time)
+      }
+    }
+    if (!Number.isFinite(next)) return
+    const timer = window.setTimeout(() => setNow(Date.now()), Math.min(next - Date.now(), 2_147_483_647))
+    return () => window.clearTimeout(timer)
+  }, [items, now])
+
+  const visible = items.filter(item => (!item.validUntil || Date.parse(item.validUntil) > now) &&
+    (item.type !== 1 || item.hideAt == null || item.hideAt > now))
+  if (!visible.length) return <Empty text="该商户暂无优惠券" />
+  return <div className="stack">{visible.map(voucher => <VoucherCard key={voucher.id} voucher={voucher} now={now} onReturned={onReturned} onClaim={onClaim} />)}</div>
 }
 
 export function ShopDetailPage() {
   const { id } = useParams()
   const shop = useResource<Shop>(id ? `/shop/${id}` : undefined)
   const vouchers = useResource<Voucher[]>(id ? `/voucher/list/${id}` : undefined)
+  const [returned, setReturned] = useState<{ shop?: string; message: string }>()
   return <LoadState result={shop}>{(item) => <>
     <PageHeading title={item.name} back="/shops" />
     <article className="shop-summary">
@@ -175,7 +218,11 @@ export function ShopDetailPage() {
       </div>
     </article>
     <section className="section"><div className="section-heading"><h2>优惠券</h2></div>
-      <LoadState result={vouchers}>{(items) => items.length ? <div className="stack">{items.map((voucher) => <VoucherCard key={voucher.id} voucher={voucher} />)}</div> : <Empty text="该商户暂无优惠券" />}</LoadState>
+      {returned && returned.shop === id && <p className="success" role="status">{returned.message}</p>}
+      <LoadState result={vouchers}>{(items) => <VoucherList items={items} onClaim={() => setReturned(undefined)} onReturned={message => {
+        setReturned({ shop: id, message })
+        vouchers.reload()
+      }} />}</LoadState>
     </section>
   </>}</LoadState>
 }

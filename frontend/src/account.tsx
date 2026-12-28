@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { Link, Navigate, NavLink, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { Bell, Check, ChevronRight, LogOut, MapPin, Pencil, Users } from 'lucide-react'
+import { Bell, Check, ChevronRight, LogOut, MapPin, Pencil, Ticket, Users } from 'lucide-react'
 import { api, dateTime, errorText, query, type Blog, type Feed, type FollowCounts, type InboxMessage, type Page, type User, type UserInfo } from './api'
 import { FollowButton } from './blogs'
 import { useSession } from './session'
@@ -13,7 +13,6 @@ export function LoginPage() {
   const [sending, setSending] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [sent, setSent] = useState(false)
   const { signIn } = useSession()
   const location = useLocation()
   const navigate = useNavigate()
@@ -30,7 +29,6 @@ export function LoginPage() {
     setSending(true)
     try {
       await api(query('/user/code', { phone }), { method: 'POST' })
-      setSent(true)
       setSeconds(60)
     } catch (error) { setError(errorText(error)) }
     finally { setSending(false) }
@@ -59,7 +57,6 @@ export function LoginPage() {
           <button type="button" className="button secondary" disabled={sending || seconds > 0} onClick={send}>{seconds > 0 ? `${seconds}s 后重发` : sending ? '发送中…' : '获取验证码'}</button>
         </div>
       </div>
-      {sent && <p className="muted" role="status">验证码见后端日志。</p>}
       {error && <p className="error" role="alert">{error}</p>}
       <button type="submit" className="button" disabled={busy}>{busy ? '登录中…' : '登录'}</button>
     </form>
@@ -178,6 +175,7 @@ export function AccountPage({ details = false }: { details?: boolean }) {
     {!details && <>
       <div className="account-actions profile-actions">
         <Link className="button" to="/inbox"><Bell size={18} />通知 {unread.data ? <span className="badge">{unread.data}</span> : null}</Link>
+        <Link className="button secondary" to="/wallet"><Ticket size={18} />我的券包</Link>
         <Link className="button secondary" to="/blogs/new"><Pencil size={17} />发布笔记</Link>
         <Link className="button secondary" to="/me/details">个人资料</Link>
         <button className="button secondary" onClick={logout}><LogOut size={16} />退出登录</button>

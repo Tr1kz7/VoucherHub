@@ -1,14 +1,18 @@
 package com.hmdp.service.impl;
 
-import com.hmdp.notification.OrderNotificationService;
-
+import com.baomidou.mybatisplus.core.toolkit.IdWorker;
+import com.baomidou.mybatisplus.extension.conditions.query.QueryChainWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.hmdp.constant.RedisConstants;
 import com.hmdp.dto.Result;
+import com.hmdp.dto.VoucherOrderReceipt;
+import com.hmdp.entity.Voucher;
 import com.hmdp.entity.VoucherOrder;
 import com.hmdp.mapper.VoucherOrderMapper;
+import com.hmdp.notification.OrderNotificationService;
 import com.hmdp.service.ISeckillVoucherService;
 import com.hmdp.service.IVoucherOrderService;
+import com.hmdp.service.IVoucherService;
 import com.hmdp.utils.RedisIdWorker;
 import com.hmdp.utils.UserHolder;
 import lombok.extern.slf4j.Slf4j;
@@ -17,6 +21,7 @@ import org.apache.rocketmq.client.producer.TransactionSendResult;
 import org.apache.rocketmq.spring.core.RocketMQTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.messaging.Message;
@@ -29,14 +34,18 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 秒杀订单服务。
+ * 优惠券订单服务。
  *
- * 请求线程只负责生成订单号并发送 RocketMQ 事务消息；本地事务执行 Lua 脚本完成
+ * 秒杀请求线程负责生成订单号并发送 RocketMQ 事务消息；本地事务执行 Lua 脚本完成
  * Redis 库存预扣和一人一单校验，消息提交后由消费者异步创建数据库订单。
  */
 @Service
 @Slf4j
 public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, VoucherOrder> implements IVoucherOrderService {
+    private static final int NORMAL_VOUCHER_TYPE = 0;
+    private static final int ON_SALE_STATUS = 1;
+    private static final int ORDER_CLAIMED = 1;
+
     @Autowired
     private OrderNotificationService orderNotifications;
 
@@ -65,14 +74,79 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
     @Autowired
     private ISeckillVoucherService seckillVoucherService;
     @Autowired
+    private IVoucherService voucherService;
+    @Autowired
     private RedisIdWorker redisIdWorker;
     @Autowired
     private StringRedisTemplate stringRedisTemplate;
     @Autowired
     private RocketMQTemplate rocketMQTemplate;
 
+    @Override
+    @Transactional
+    public Result orderNormalVoucher(Long voucherId) {
+        Long userId = UserHolder.getUser().getId();
+        // 锁住券记录，一次事务内完成订单去重和库存扣减。
+        Voucher voucher = voucherService.query()
+                // 不限量券的库存为 NULL，保留主键才能区分它和查无此券。
+                .select("id", "normal_stock")
+                .eq("id", voucherId)
+                .eq("type", NORMAL_VOUCHER_TYPE)
+                .eq("status", ON_SALE_STATUS)
+                .apply("(valid_until IS NULL OR valid_until > NOW())")
+                .last("FOR UPDATE")
+                .one();
+        if (voucher == null) {
+            return Result.fail("普通券不存在、已下架或已过期");
+        }
+        Integer stock = voucher.getNormalStock();
+        QueryChainWrapper<VoucherOrder> userOrder = query().eq("user_id", userId).eq("voucher_id", voucherId)
+                .eq("claim_slot", 1);
+        VoucherOrder existing = userOrder.one();
+        if (existing != null) {
+            return existingNormalClaim(existing, stock);
+        }
+        if (stock != null && stock <= 0) {
+            return Result.fail("优惠券库存不足");
+        }
+
+        VoucherOrder order = new VoucherOrder()
+                .setId(IdWorker.getId())
+                .setUserId(userId)
+                .setVoucherId(voucherId)
+                .setStatus(ORDER_CLAIMED);
+        try {
+            if (!save(order)) {
+                throw new IllegalStateException("普通券订单保存失败");
+            }
+        } catch (DuplicateKeyException duplicate) {
+            // 唯一索引处理并发下单，锁定读可以取得另一笔事务刚提交的订单。
+            existing = userOrder.last("FOR SHARE").one();
+            if (existing == null) {
+                throw duplicate;
+            }
+            return existingNormalClaim(existing, stock);
+        }
+        if (stock != null) {
+            boolean reserved = voucherService.update()
+                    .setSql("normal_stock = normal_stock - 1")
+                    .eq("id", voucherId)
+                    .gt("normal_stock", 0)
+                    .update();
+            if (!reserved) {
+                throw new IllegalStateException("普通券库存扣减失败");
+            }
+            stock--;
+        }
+        return Result.ok(new VoucherOrderReceipt(order.getId().toString(), order.getStatus(), stock));
+    }
+
+    private Result existingNormalClaim(VoucherOrder order, Integer stock) {
+        return Result.ok(new VoucherOrderReceipt(order.getId().toString(), order.getStatus(), stock));
+    }
+
     /**
-     * 处理用户抢购秒杀券请求。
+     * 处理用户抢领秒杀券请求。
      *
      * 请求线程只生成订单号并发送 RocketMQ 事务消息，真正的资格校验和 Redis 预扣在本地事务回调中完成。
      */
@@ -80,6 +154,9 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
     public Result seckillVoucher(Long voucherId) {
         // 当前线程里的用户来自登录拦截器，秒杀下单必须基于当前登录用户。
         Long userId = UserHolder.getUser().getId();
+        if (!baseMapper.isSeckillOpen(voucherId)) {
+            return Result.fail("抢领活动未开始、已结束或已下架");
+        }
         // 先生成订单 id，后续 RocketMQ 消息、Redis 预扣、数据库落库都使用同一个 id。
         long orderId = redisIdWorker.nextId("order:");
 
@@ -135,24 +212,26 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
     }
 
     /**
-     * 查询 Redis 中是否存在该用户的预扣购买标记。
+     * 查询 Redis 中是否存在该用户的预扣领取标记。
      *
      * 事务消息回查时只能读状态，不能重新执行秒杀 Lua，避免 RocketMQ 回查造成二次扣库存。
      */
     public Boolean hasReservedOrderInRedis(VoucherOrder voucherOrder) {
         // 事务回查只能读取预扣结果，不能再次执行 Lua，否则可能重复扣减库存。
-        String orderKey = RedisConstants.SECKILL_ORDER_KEY + voucherOrder.getVoucherId();
-        return stringRedisTemplate.opsForSet().isMember(orderKey, voucherOrder.getUserId().toString());
+        // 退券重领会复用用户标记，必须确认当前持有者对应的是本次订单。
+        String ownerKey = RedisConstants.SECKILL_OWNER_KEY + voucherOrder.getVoucherId();
+        Object owner = stringRedisTemplate.opsForHash().get(ownerKey, voucherOrder.getUserId().toString());
+        return voucherOrder.getId().toString().equals(owner);
     }
 
     /**
      * 记录秒杀本地事务失败原因。
      *
-     * 事务监听器和接口线程通过订单 id 临时传递失败信息，便于接口返回库存不足或重复购买。
+     * 事务监听器和接口线程通过订单 id 临时传递失败信息，便于接口返回库存不足或重复领取。
      */
     public static void recordSeckillFailMessage(Long orderId, Long result) {
         // 事务监听器和请求线程不在同一个调用栈里，用订单 id 临时保存失败原因给接口返回。
-        SECKILL_FAIL_MESSAGES.put(orderId, result != null && result == 1 ? "库存不足" : "不能重复购买");
+        SECKILL_FAIL_MESSAGES.put(orderId, result != null && result == 1 ? "库存不足" : "不能重复领取");
     }
 
     /**
@@ -163,7 +242,7 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
     private String getAndRemoveSeckillFailMessage(Long orderId) {
         // 失败原因只需要返回一次，取出后立即删除，避免长期占用内存。
         String message = SECKILL_FAIL_MESSAGES.remove(orderId);
-        return message == null ? "下单失败" : message;
+        return message == null ? "领取失败" : message;
     }
 
     /**
@@ -178,7 +257,8 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
     public void createVoucherOrder(VoucherOrder voucherOrder) {
         Long userId = voucherOrder.getUserId();
         // Redis 已经做过一人一单校验，这里再查数据库兜底，防止消息重复投递造成重复订单。
-        int count = query().eq("user_id", userId).eq("voucher_id", voucherOrder.getVoucherId()).count();
+        int count = query().eq("user_id", userId).eq("voucher_id", voucherOrder.getVoucherId())
+                .eq("claim_slot", 1).count();
         if (count > 0) {
             log.error("不允许重复下单");
             return;
@@ -197,6 +277,7 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
         }
 
         // 库存扣减成功后保存订单，方法整体由 Spring 事务保证原子性。
+        voucherOrder.setStatus(ORDER_CLAIMED);
         if (!save(voucherOrder)) {
             throw new IllegalStateException("秒杀订单保存失败");
         }

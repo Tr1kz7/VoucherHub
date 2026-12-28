@@ -1,10 +1,11 @@
 import { StrictMode, useEffect, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, Link, Navigate, NavLink, Outlet, Route, Routes, useLocation } from 'react-router-dom'
-import { Bell, Compass, MapPin, PencilLine, Store, UserRound } from 'lucide-react'
+import { Bell, Compass, MapPin, PencilLine, Store, Ticket, UserRound } from 'lucide-react'
 import { AccountPage, FollowListPage, InboxPage, LoginPage, OtherUserPage } from './account'
 import { BlogDetailPage, BlogEditPage } from './blogs'
 import { HomePage, ShopDetailPage, ShopListPage } from './market'
+import { WalletPage } from './vouchers'
 import { SessionProvider, useSession } from './session'
 import { Empty } from './ui'
 import './styles.css'
@@ -14,6 +15,7 @@ const navigation = [
   { to: '/shops', title: '商户', icon: Store },
   { to: '/blogs/new', title: '发布', icon: PencilLine },
   { to: '/inbox', title: '通知', icon: Bell },
+  { to: '/wallet', title: '券包', icon: Ticket },
   { to: '/me', title: '我的', icon: UserRound },
 ]
 
@@ -59,6 +61,8 @@ function App() {
     <Route path="blogs/:id" element={<Private><BlogDetailPage /></Private>} />
     <Route path="blogs/new" element={<Private><BlogEditPage /></Private>} />
     <Route path="me" element={<Private><AccountPage /></Private>} />
+    <Route path="me/vouchers" element={<Navigate to="/wallet" replace />} />
+    <Route path="wallet" element={<Private><WalletPage /></Private>} />
     <Route path="me/details" element={<Private><AccountPage details /></Private>} />
     <Route path="me/follows/:kind" element={<Private><FollowListPage /></Private>} />
     <Route path="users/:id" element={<Private><OtherUserPage /></Private>} />

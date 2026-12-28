@@ -33,49 +33,19 @@ public class VoucherOrder implements Serializable {
     private Long id;
 
     /**
-     * 下单的用户id
+     * 领券用户id
      */
     private Long userId;
 
     /**
-     * 购买的代金券id
+     * 领取的代金券id
      */
     private Long voucherId;
 
-    /**
-     * 支付方式 1：余额支付；2：支付宝；3：微信
-     */
-    private Integer payType;
-
-    /**
-     * 订单状态，1：未支付；2：已支付；3：已核销；4：已取消；5：退款中；6：已退款
-     */
+    /** 1 已领取，2 已核销，3 已退券，4 已过期。 */
     private Integer status;
-
-    /**
-     * 下单时间
-     */
     private LocalDateTime createTime;
-
-    /**
-     * 支付时间
-     */
-    private LocalDateTime payTime;
-
-    /**
-     * 核销时间
-     */
     private LocalDateTime useTime;
-
-    /**
-     * 退款时间
-     */
-    private LocalDateTime refundTime;
-
-    /**
-     * 更新时间
-     */
+    private LocalDateTime returnTime;
     private LocalDateTime updateTime;
-
-
 }

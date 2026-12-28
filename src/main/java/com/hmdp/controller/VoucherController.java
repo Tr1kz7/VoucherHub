@@ -7,6 +7,7 @@ import com.hmdp.service.IVoucherService;
 import org.springframework.web.bind.annotation.*;
 
 import javax.annotation.Resource;
+import javax.servlet.http.HttpServletResponse;
 
 /**
  * <p>
@@ -30,6 +31,10 @@ public class VoucherController {
      */
     @PostMapping
     public Result addVoucher(@RequestBody Voucher voucher) {
+        if (voucher.getStock() != null && voucher.getStock() < 0) {
+            return Result.fail("优惠券库存不能小于零");
+        }
+        voucher.setType(0).setNormalStock(voucher.getStock());
         voucherService.save(voucher);
         return Result.ok(voucher.getId());
     }
@@ -41,6 +46,10 @@ public class VoucherController {
      */
     @PostMapping("seckill")
     public Result addSeckillVoucher(@RequestBody Voucher voucher) {
+        if (voucher.getStock() == null || voucher.getStock() < 0 || voucher.getBeginTime() == null
+                || voucher.getEndTime() == null || !voucher.getBeginTime().isBefore(voucher.getEndTime())) {
+            return Result.fail("请填写非负库存和有效的秒杀起止时间");
+        }
         voucherService.addSeckillVoucher(voucher);
         return Result.ok(voucher.getId());
     }
@@ -51,7 +60,8 @@ public class VoucherController {
      * @return 优惠券列表
      */
     @GetMapping("/list/{shopId}")
-    public Result queryVoucherOfShop(@PathVariable("shopId") Long shopId) {
-       return voucherService.queryVoucherOfShop(shopId);
+    public Result queryVoucherOfShop(@PathVariable("shopId") Long shopId, HttpServletResponse response) {
+        response.setHeader("Cache-Control", "private, no-store");
+        return voucherService.queryVoucherOfShop(shopId);
     }
 }

@@ -2,12 +2,22 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.hmdp.mapper.VoucherMapper">
 
-    <select id="queryVoucherOfShop" resultType="com.hmdp.entity.Voucher" parameterType="java.lang.Long">
+    <select id="queryVoucherOfShop" resultType="com.hmdp.entity.Voucher">
         SELECT
-            v.`id`, v.`shop_id`, v.`title`, v.`sub_title`, v.`rules`, v.`pay_value`,
-            v.`actual_value`, v.`type`, sv.`stock` , sv.begin_time , sv.end_time
+            v.`id`, v.`shop_id`, v.`title`, v.`sub_title`, v.`rules`, v.valid_until,
+            v.`actual_value`, v.`type`, CASE WHEN v.`type` = 0 THEN v.`normal_stock` ELSE sv.`stock` END AS stock,
+            sv.begin_time, sv.end_time, sv.hide_at, o.status AS order_status,
+            CASE WHEN o.status = 1 THEN o.id END AS return_order_id
         FROM tb_voucher v
-        LEFT JOIN  tb_seckill_voucher sv ON v.id = sv.voucher_id
+        LEFT JOIN (
+            SELECT voucher_id, stock, begin_time, end_time,
+                   (UNIX_TIMESTAMP(end_time) + 72 * 3600) * 1000 AS hide_at
+            FROM tb_seckill_voucher
+        ) sv ON v.type = 1 AND v.id = sv.voucher_id
+        LEFT JOIN tb_voucher_order o
+            ON o.voucher_id = v.id AND o.user_id = #{userId,jdbcType=BIGINT} AND o.claim_slot = 1
         WHERE v.shop_id = #{shopId} AND v.status = 1
+          AND (v.valid_until IS NULL OR v.valid_until > NOW())
+          AND (v.type != 1 OR sv.hide_at > UNIX_TIMESTAMP() * 1000)
     </select>
 </mapper>

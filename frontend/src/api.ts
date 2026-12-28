@@ -17,8 +17,10 @@ export interface UserInfo { city?: string; introduce?: string; fans?: number; fo
 export interface FollowCounts { following: number; followers: number }
 export interface Voucher {
   id: Id; title: string; subTitle?: string; rules?: string; type: number
-  payValue: number; actualValue: number; stock?: number; beginTime?: string; endTime?: string
+  actualValue: number; stock?: number; beginTime?: string; endTime?: string
+  validUntil?: string; hideAt?: number; orderStatus?: number; returnOrderId?: string
 }
+export interface VoucherOrderReceipt { orderId: string; status: number; stock?: number }
 export interface InboxMessage {
   id: string; orderId: string; voucherId: string; title: string; content: string
   deliveredAt: string; readAt?: string
@@ -87,6 +89,11 @@ export function splitImages(images?: string) {
 
 export function formatBlogContent(content: string) {
   return content.replace(/<br\s*\/?\s*>/gi, '\n')
+}
+
+export function formatVoucherRules(rules: string) {
+  // 旧券数据既有转义换行，也有只用反斜杠分隔的中文条款。
+  return rules.replace(/(?:\\r\\n|\\[rn]|\\(?=\p{Script=Han}))+/gu, '\n')
 }
 
 export const errorText = (error: unknown) => error instanceof Error ? error.message : '操作失败，请重试'

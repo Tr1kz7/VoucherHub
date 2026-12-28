@@ -48,14 +48,14 @@ export function Avatar({ src, name }: { src?: string; name?: string }) {
   return <Photo src={imageUrl(src) || '/imgs/icons/default-icon.png'} alt={name || '用户头像'} className="avatar" />
 }
 
-export function SearchBox({ initial = '', large = false }: { initial?: string; large?: boolean }) {
+export function SearchBox({ initial = '' }: { initial?: string }) {
   const [value, setValue] = useState(initial)
   const navigate = useNavigate()
   function search(event: FormEvent) {
     event.preventDefault()
     navigate(query('/shops', { name: value.trim() }))
   }
-  return <form className={`search ${large ? 'search-large' : ''}`} onSubmit={search}>
+  return <form className="search" onSubmit={search}>
     <Search size={19} />
     <input aria-label="搜索商户" placeholder="搜索商户" value={value} onChange={(event) => setValue(event.target.value)} />
     <button type="submit">搜索</button>
