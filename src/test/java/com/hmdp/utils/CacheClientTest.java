@@ -3,21 +3,30 @@ package com.hmdp.utils;
 import cn.hutool.json.JSONUtil;
 import com.hmdp.entity.Shop;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.data.redis.core.script.RedisScript;
 
 import java.time.LocalDateTime;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
 import static com.hmdp.constant.RedisConstants.CACHE_NULL_TTL;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -47,7 +56,7 @@ class CacheClientTest {
         ValueOperations<String, String> valueOperations = mock(ValueOperations.class);
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
         when(valueOperations.get("cache:shop:1")).thenReturn(null);
-        when(valueOperations.setIfAbsent("lock:shop:1", "1", 10, TimeUnit.SECONDS)).thenReturn(true);
+        when(valueOperations.setIfAbsent(eq("lock:shop:1"), anyString(), eq(10L), eq(TimeUnit.SECONDS))).thenReturn(true);
         CacheClient cacheClient = new CacheClient(redisTemplate);
 
         Shop shop = cacheClient.queryWithPassThroughAndLogicalExpire(
@@ -56,15 +65,16 @@ class CacheClientTest {
 
         assertNull(shop);
         verify(valueOperations).set("cache:shop:1", "", CACHE_NULL_TTL, TimeUnit.MINUTES);
+        verifyUnlock(redisTemplate, valueOperations, 1);
     }
 
     @Test
-    void queryWithPassThroughAndLogicalExpireReturnsStaleValueAndRebuildsExpiredCache() throws InterruptedException {
+    void queryWithPassThroughAndLogicalExpireReturnsStaleValueAndRebuildsExpiredCache() {
         StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
         ValueOperations<String, String> valueOperations = mock(ValueOperations.class);
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
         when(valueOperations.get("cache:shop:1")).thenReturn(expiredShopJson(1L));
-        when(valueOperations.setIfAbsent("lock:shop:1", "1", 10, TimeUnit.SECONDS)).thenReturn(true);
+        when(valueOperations.setIfAbsent(eq("lock:shop:1"), anyString(), eq(10L), eq(TimeUnit.SECONDS))).thenReturn(true);
         CacheClient cacheClient = new CacheClient(redisTemplate);
         AtomicInteger dbQueryCount = new AtomicInteger();
 
@@ -76,9 +86,8 @@ class CacheClientTest {
         );
 
         assertEquals("旧店铺", shop.getName());
-        waitUntil(() -> dbQueryCount.get() == 1);
-        // 回源计数在异步任务开始时增加，释放锁在任务结束时才发生。
-        verify(redisTemplate, timeout(2000)).delete("lock:shop:1");
+        verifyUnlock(redisTemplate, valueOperations, 1);
+        assertEquals(1, dbQueryCount.get());
         verify(valueOperations, never()).set(eq("cache:shop:1"), eq(""), eq(CACHE_NULL_TTL), eq(TimeUnit.MINUTES));
     }
 
@@ -88,7 +97,8 @@ class CacheClientTest {
         ValueOperations<String, String> valueOperations = mock(ValueOperations.class);
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
         when(valueOperations.get("cache:shop:1")).thenReturn(null);
-        when(valueOperations.setIfAbsent("lock:shop:1", "1", 10, TimeUnit.SECONDS)).thenReturn(false, true);
+        when(valueOperations.setIfAbsent(eq("lock:shop:1"), anyString(), eq(10L), eq(TimeUnit.SECONDS)))
+                .thenReturn(false, true);
         CacheClient cacheClient = new CacheClient(redisTemplate);
 
         Shop shop = cacheClient.queryWithPassThroughAndLogicalExpire(
@@ -96,6 +106,35 @@ class CacheClientTest {
         );
 
         assertEquals("新店铺", shop.getName());
+        verifyUnlock(redisTemplate, valueOperations, 2);
+    }
+
+    @Test
+    void releasesWithOriginalTokenWhenDbQueryFails() {
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        ValueOperations<String, String> valueOperations = mock(ValueOperations.class);
+        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+        when(valueOperations.setIfAbsent(eq("lock:shop:1"), anyString(), eq(10L), eq(TimeUnit.SECONDS))).thenReturn(true);
+        CacheClient cacheClient = new CacheClient(redisTemplate);
+
+        assertThrows(IllegalStateException.class, () -> cacheClient.queryWithPassThroughAndLogicalExpire(
+                "cache:shop:", 1L, Shop.class, 30L, TimeUnit.MINUTES, id -> {
+                    throw new IllegalStateException("数据库暂不可用");
+                }));
+
+        verifyUnlock(redisTemplate, valueOperations, 1);
+    }
+
+    private void verifyUnlock(StringRedisTemplate redisTemplate, ValueOperations<String, String> values, int attempts) {
+        ArgumentCaptor<String> tokens = ArgumentCaptor.forClass(String.class);
+        verify(values, times(attempts)).setIfAbsent(eq("lock:shop:1"), tokens.capture(), eq(10L), eq(TimeUnit.SECONDS));
+        List<String> issued = tokens.getAllValues();
+        assertEquals(attempts, issued.stream().distinct().count());
+        String acquired = tokens.getValue();
+        assertNotEquals("1", acquired);
+        verify(redisTemplate, timeout(2000)).execute(isA(RedisScript.class),
+                eq(Collections.singletonList("lock:shop:1")), eq(acquired));
+        verify(redisTemplate, never()).delete("lock:shop:1");
     }
 
     private String expiredShopJson(Long id) {
@@ -112,17 +151,4 @@ class CacheClientTest {
         return shop;
     }
 
-    private void waitUntil(Check check) throws InterruptedException {
-        for (int i = 0; i < 20; i++) {
-            if (check.ok()) {
-                return;
-            }
-            Thread.sleep(50);
-        }
-        throw new AssertionError("等待异步缓存重建超时");
-    }
-
-    private interface Check {
-        boolean ok();
-    }
 }
