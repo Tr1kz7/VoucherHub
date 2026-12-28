@@ -1,14 +1,17 @@
 package com.hmdp.utils;
 
-import cn.hutool.core.util.BooleanUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDateTime;
+import java.util.Collections;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -77,6 +80,12 @@ public class CacheClient {
     }
 
     private static final ExecutorService CACHE_REBUILD_EXECUTOR = Executors.newFixedThreadPool(10);
+    private static final DefaultRedisScript<Long> UNLOCK_SCRIPT = new DefaultRedisScript<>();
+
+    static {
+        UNLOCK_SCRIPT.setLocation(new ClassPathResource("unlock.lua"));
+        UNLOCK_SCRIPT.setResultType(Long.class);
+    }
 
     /**
      * 同时处理缓存穿透和缓存击穿。
@@ -103,7 +112,7 @@ public class CacheClient {
             }
 
             // 逻辑时间已过期：先把旧数据返回给用户，再尝试后台重建缓存。
-            rebuildCacheWhenExpired(key, keyPrefix, id, ttl, timeUnit, dbFallBack);
+            rebuildCacheWhenExpired(key, id, ttl, timeUnit, dbFallBack);
             return r;
         }
 
@@ -116,16 +125,16 @@ public class CacheClient {
         return rebuildCacheWhenMiss(keyPrefix, key, id, type, ttl, timeUnit, dbFallBack);
     }
 
-    private <R,ID> void rebuildCacheWhenExpired(String key, String keyPrefix, ID id, Long ttl, TimeUnit timeUnit,
+    private <R,ID> void rebuildCacheWhenExpired(String key, ID id, Long ttl, TimeUnit timeUnit,
                                                 Function<ID,R> dbFallBack) {
-        // 过期缓存重建只允许一个线程执行，其他线程继续返回旧值。
-        boolean flag = tryLock(LOCK_SHOP_KEY + id);
-        if (!flag) {
+        // 请求线程抢锁，工作线程用同一次加锁的 token 解锁。
+        String lockKey = LOCK_SHOP_KEY + id;
+        String token = tryLock(lockKey);
+        if (token == null) {
             return;
         }
         CACHE_REBUILD_EXECUTOR.submit(() -> {
             try {
-                // 拿到锁的线程异步查数据库，避免请求线程被数据库查询拖慢。
                 R r = dbFallBack.apply(id);
                 if (r == null) {
                     // 重建时发现数据库也没有数据，写空值缓存，后续请求直接挡住。
@@ -133,12 +142,9 @@ public class CacheClient {
                     return;
                 }
                 // 数据存在则写入带逻辑过期时间的缓存，下次请求可直接命中。
-                this.setObject2RedisWithLogicalExpire(keyPrefix + id, r, ttl, timeUnit);
-            } catch (Exception e) {
-                throw new RuntimeException(e);
+                this.setObject2RedisWithLogicalExpire(key, r, ttl, timeUnit);
             } finally {
-                // 无论重建成功还是失败，都释放互斥锁，避免后续请求一直无法重建。
-                unLock(LOCK_SHOP_KEY + id);
+                unlock(lockKey, token);
             }
         });
     }
@@ -146,11 +152,9 @@ public class CacheClient {
     private <R,ID> R rebuildCacheWhenMiss(String keyPrefix, String key, ID id, Class<R> type, Long ttl,
                                           TimeUnit timeUnit, Function<ID,R> dbFallBack) {
         String lockKey = LOCK_SHOP_KEY + id;
-        boolean isLock = false;
+        String token = tryLock(lockKey);
         try {
-            // Redis 未命中时先抢锁，只有抢到锁的线程允许查数据库。
-            isLock = tryLock(lockKey);
-            if (!isLock) {
+            if (token == null) {
                 // 没抢到锁说明其他线程正在重建，短暂等待后重新走完整查询流程。
                 Thread.sleep(50);
                 return queryWithPassThroughAndLogicalExpire(keyPrefix, id, type, ttl, timeUnit, dbFallBack);
@@ -171,9 +175,8 @@ public class CacheClient {
             Thread.currentThread().interrupt();
             throw new RuntimeException(e);
         } finally {
-            if (isLock) {
-                // 只有当前线程真正拿到锁时才释放，避免误删其他线程的锁。
-                unLock(lockKey);
+            if (token != null) {
+                unlock(lockKey, token);
             }
         }
     }
@@ -200,40 +203,20 @@ public class CacheClient {
             //5.1未过期，直接返回
             return r1;
         }
-        //5.2已过期，缓存重建
-        //5.2.1获取互斥锁
-        boolean flag = tryLock(LOCK_SHOP_KEY+id);
-        //5.2.2判断是否获取成功
-        if(flag){
-            //5.2.3成功，开启独立线程，实现缓存重建
-            CACHE_REBUILD_EXECUTOR.submit(() -> {
-                try {
-                    R r2 = dbFallBack.apply(id);
-                    this.setObject2RedisWithLogicalExpire(keyPreFix,r2,ttl,timeUnit);
-                } catch (Exception e) {
-                    throw new RuntimeException(e);
-                } finally {
-                    unLock(LOCK_SHOP_KEY+id);
-                }
-            });
-        }
-        //5.2.4返回过期的商铺信息
+        rebuildCacheWhenExpired(key, id, ttl, timeUnit, dbFallBack);
         return r1;
     }
 
-    /**
-     * 互斥锁上锁
-     * */
-    private boolean tryLock(String key){
-        Boolean flag = stringRedisTemplate.opsForValue().setIfAbsent(key, "1", 10, TimeUnit.SECONDS);
-        return BooleanUtil.isTrue(flag);
-    }
-    /**
-     * 互斥锁拆锁
-     * */
-    private void  unLock(String key){
-        stringRedisTemplate.delete(key);
+    /** 每次抢锁生成独立标识，未抢到锁时返回 null。 */
+    private String tryLock(String key) {
+        String token = UUID.randomUUID().toString();
+        Boolean acquired = stringRedisTemplate.opsForValue()
+                .setIfAbsent(key, token, LOCK_SHOP_TTL, TimeUnit.SECONDS);
+        return Boolean.TRUE.equals(acquired) ? token : null;
     }
 
-
+    /** Lua 原子校验并删除，锁过期后不会误删其他重建任务的新锁。 */
+    private void unlock(String key, String token) {
+        stringRedisTemplate.execute(UNLOCK_SCRIPT, Collections.singletonList(key), token);
+    }
 }
