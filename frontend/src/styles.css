@@ -184,8 +184,12 @@ svg { flex: none; }
 .relation-list svg { color: var(--muted); }
 .account-actions { flex-wrap: wrap; margin: 16px 0; }
 .follow-action { display: grid; gap: 4px; }
-.badge { border-radius: 99px; padding: 0 6px; background: #ffece2; color: var(--accent-dark); }
-.unread-count { color: var(--accent-dark); background: var(--accent-soft); border-radius: 99px; padding: 7px 11px; font-size: 13px; white-space: nowrap; }
+.nav-icon { position: relative; display: inline-flex; }
+.unread-dot { position: absolute; top: -2px; right: -2px; width: 7px; height: 7px; border-radius: 50%; background: #ed3038; box-shadow: 0 0 0 1.5px var(--surface); }
+.claim-button { min-width: calc(4em + 26px); min-height: calc(1lh + 14px); }
+.claim-button[aria-busy=true] { opacity: 1; cursor: wait; }
+.claim-spinner { width: 1.25em; height: 1.25em; border: 2px solid #ffffff55; border-top-color: white; border-right-color: white; border-radius: 50%; animation: claim-spin .75s linear infinite; }
+@keyframes claim-spin { to { transform: rotate(360deg); } }
 .inbox-item { display: grid; grid-template-columns: auto 1fr auto; gap: 15px; align-items: center; }
 .inbox-item.unread { box-shadow: inset 3px 0 var(--accent), var(--shadow); }
 .inbox-item h2 { font-size: 16px; margin-bottom: 5px; }

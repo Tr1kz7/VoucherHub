@@ -138,6 +138,7 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
             }
             stock--;
         }
+        orderNotifications.recordNormalOrderCreated(order);
         return Result.ok(new VoucherOrderReceipt(order.getId().toString(), order.getStatus(), stock));
     }
 
@@ -282,6 +283,6 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
             throw new IllegalStateException("秒杀订单保存失败");
         }
         // 待投递任务与订单在同一个事务中提交，通知记录写入失败时订单和扣减也一起回滚。
-        orderNotifications.recordOrderCreated(voucherOrder);
+        orderNotifications.recordSeckillOrderCreated(voucherOrder);
     }
 }

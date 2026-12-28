@@ -1,5 +1,6 @@
 package com.hmdp.service.impl;
 
+import com.hmdp.notification.VerificationService;
 import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.core.bean.copier.CopyOptions;
 import cn.hutool.core.lang.UUID;
@@ -52,14 +53,11 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
             //2，手机号格式不合法，返回错误信息
             return Result.fail("手机号不合法，请重新输入！");
         }
-        //3.格式合法，生成验证码
-        String code = RandomUtil.randomNumbers(6);
-        //4.保存验证码到redis
-        stringRedisTemplate.opsForValue().set(LOGIN_CODE_KEY+phone,code,LOGIN_CODE_TTL, TimeUnit.MINUTES);
-        //5.发送验证码
-        log.debug("验证码是：{}",code);
-        return Result.ok();
+        return verification.sendLogin(phone);
     }
+
+    @Autowired
+    private VerificationService verification;
 
     //实现登录功能
     @Override
@@ -71,9 +69,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
             return Result.fail("手机号不合法，请重新输入！");
         }
         //2.校验验证码
-        String cacheCode = stringRedisTemplate.opsForValue().get(LOGIN_CODE_KEY+phone);
-        String code = loginForm.getCode();
-        if(cacheCode == null || !cacheCode.equals(code)) {
+        if (!verification.verifyLogin(phone, loginForm.getCode())) {
             //3.不一致，返回错误信息
             return Result.fail("验证码错误，请核对后重新输入");
         }

@@ -3,6 +3,7 @@ import { Link, Navigate, NavLink, useLocation, useNavigate, useParams, useSearch
 import { Bell, Check, ChevronRight, LogOut, MapPin, Pencil, Ticket, Users } from 'lucide-react'
 import { api, dateTime, errorText, query, type Blog, type Feed, type FollowCounts, type InboxMessage, type Page, type User, type UserInfo } from './api'
 import { FollowButton } from './blogs'
+import { EmailSettings, ShopSubscriptions } from './subscriptions'
 import { useSession } from './session'
 import { Avatar, BlogCard, Empty, LoadState, PageHeading, useResource } from './ui'
 
@@ -11,6 +12,7 @@ export function LoginPage() {
   const [code, setCode] = useState('')
   const [seconds, setSeconds] = useState(0)
   const [sending, setSending] = useState(false)
+  const [sentTo, setSentTo] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const { signIn } = useSession()
@@ -28,7 +30,8 @@ export function LoginPage() {
     setError('')
     setSending(true)
     try {
-      await api(query('/user/code', { phone }), { method: 'POST' })
+      const result = await api<{ simulated: boolean }>(query('/user/code', { phone }), { method: 'POST' })
+      setSentTo(result?.simulated ? phone : '')
       setSeconds(60)
     } catch (error) { setError(errorText(error)) }
     finally { setSending(false) }
@@ -58,6 +61,8 @@ export function LoginPage() {
         </div>
       </div>
       {error && <p className="error" role="alert">{error}</p>}
+      {sentTo && <small role="status">验证码已发送，<a className="text-button" target="_blank" rel="noreferrer"
+        href={'http://127.0.0.1:8092/#' + sentTo}>打开模拟短信收件箱 ↗</a></small>}
       <button type="submit" className="button" disabled={busy}>{busy ? '登录中…' : '登录'}</button>
     </form>
   </section>
@@ -159,10 +164,9 @@ export function AccountPage({ details = false }: { details?: boolean }) {
   const user = useResource<User>('/user/me')
   const info = useResource<UserInfo>(user.data ? `/user/info/${user.data.id}` : undefined)
   const counts = useResource<FollowCounts>(user.data ? `/follow/counts/${user.data.id}` : undefined)
-  const unread = useResource<number>('/inbox/unread-count')
   const session = useSession()
   const navigate = useNavigate()
-  const [tab, setTab] = useState<'notes' | 'following'>('notes')
+  const [tab, setTab] = useState<'notes' | 'following' | 'shops'>('notes')
   const [error, setError] = useState('')
 
   async function logout() {
@@ -172,9 +176,10 @@ export function AccountPage({ details = false }: { details?: boolean }) {
   return <>
     <PageHeading title={details ? '个人资料' : '个人中心'} back={details ? '/me' : undefined} />
     <LoadState result={user}>{(person) => <UserCard user={person} info={info.data} counts={counts.data} own />}</LoadState>
+    {details && <EmailSettings />}
     {!details && <>
       <div className="account-actions profile-actions">
-        <Link className="button" to="/inbox"><Bell size={18} />通知 {unread.data ? <span className="badge">{unread.data}</span> : null}</Link>
+        <Link className="button" to="/inbox"><span className="nav-icon"><Bell size={18} />{session.hasUnread && <span className="unread-dot" role="img" aria-label="有未读通知" />}</span>通知</Link>
         <Link className="button secondary" to="/wallet"><Ticket size={18} />我的券包</Link>
         <Link className="button secondary" to="/blogs/new"><Pencil size={17} />发布笔记</Link>
         <Link className="button secondary" to="/me/details">个人资料</Link>
@@ -184,8 +189,9 @@ export function AccountPage({ details = false }: { details?: boolean }) {
       <nav className="filters" aria-label="个人动态">
         <button type="button" aria-pressed={tab === 'notes'} onClick={() => setTab('notes')}>我的笔记</button>
         <button type="button" aria-pressed={tab === 'following'} onClick={() => setTab('following')}>关注动态</button>
+        <button type="button" aria-pressed={tab === 'shops'} onClick={() => setTab('shops')}>关注的商铺</button>
       </nav>
-      {tab === 'notes' ? <Notes path="/blog/of/me" /> : <FollowFeed />}
+      {tab === 'notes' ? <Notes path="/blog/of/me" /> : tab === 'shops' ? <ShopSubscriptions /> : <FollowFeed />}
     </>}
   </>
 }
@@ -211,7 +217,7 @@ export function OtherUserPage() {
 
 export function InboxPage() {
   const first = useResource<InboxMessage[]>('/inbox')
-  const unread = useResource<number>('/inbox/unread-count')
+  const { refreshUnread } = useSession()
   const [extra, setExtra] = useState<InboxMessage[]>([])
   const [read, setRead] = useState<Record<string, string>>({})
   const [deletedIds, setDeletedIds] = useState(() => new Set<string>())
@@ -241,7 +247,7 @@ export function InboxPage() {
     try {
       await api(`/inbox/${item.id}/read`, { method: 'PUT' })
       setRead((current) => ({ ...current, [item.id]: new Date().toISOString() }))
-      unread.reload()
+      refreshUnread()
     } catch (error) { setError(errorText(error)) }
     finally { setPendingId(undefined) }
   }
@@ -257,9 +263,7 @@ export function InboxPage() {
   }
 
   return <>
-    <PageHeading title="通知" back="/me">
-      {Boolean(unread.data) && <span className="unread-count">{unread.data} 条未读</span>}
-    </PageHeading>
+    <PageHeading title="通知" back="/me" />
     <LoadState result={first}>{() => messages.length ? <div className="stack inbox-list">
       {messages.map((message) => {
         const readAt = message.readAt || read[message.id]

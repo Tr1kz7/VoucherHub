@@ -10,7 +10,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 /**
- * 秒杀订单通知服务。
+ * 优惠券订单通知服务。
  *
  * 同一条数据库记录先作为待投递任务保存，消费者写入送达时间后，用户才能在站内信里查到。
  */
@@ -25,16 +25,41 @@ public class OrderNotificationService {
         this.jdbc = jdbc;
     }
 
+    public void recordNormalOrderCreated(VoucherOrder order) {
+        recordOrderCreated(order, NotificationTemplate.Event.NORMAL_CLAIM);
+    }
+
+    public void recordSeckillOrderCreated(VoucherOrder order) {
+        recordOrderCreated(order, NotificationTemplate.Event.SECKILL_CLAIM);
+    }
+
     /**
      * 在创建订单的事务中写入待投递任务。
      *
      * 订单和通知任务一起提交或回滚。数据库以订单号和渠道作为唯一约束。
      */
-    public void recordOrderCreated(VoucherOrder order) {
-        jdbc.update("INSERT INTO tb_order_notification (order_id, user_id, voucher_id, channel, title, content) "
-                        + "VALUES (?, ?, ?, 'INBOX', ?, ?)",
-                order.getId(), order.getUserId(), order.getVoucherId(),
-                "秒杀券领取成功", "你的秒杀券已领取，领取编号 " + order.getId() + "。");
+    private void recordOrderCreated(VoucherOrder order, NotificationTemplate.Event event) {
+        for (NotificationTemplate template : NotificationTemplate.routes(event)) {
+            if (template.channel == NotificationTemplate.Channel.INBOX) {
+                jdbc.update("INSERT INTO tb_order_notification (order_id, user_id, voucher_id, channel, title, content) "
+                                + "VALUES (?, ?, ?, 'INBOX', ?, ?) ON DUPLICATE KEY UPDATE order_id=order_id",
+                        order.getId(), order.getUserId(), order.getVoucherId(), template.title, template.render(order.getId()));
+            } else {
+                jdbc.update("INSERT INTO tb_notification_task(template,business_id,user_id) VALUES(?,?,?) "
+                        + "ON DUPLICATE KEY UPDATE business_id=business_id", template.name(), order.getId(), order.getUserId());
+            }
+        }
+    }
+
+    /** 在秒杀券上架事务中固定关注关系和邮箱绑定版本，避免后关注的用户收到历史通知。 */
+    public void recordListing(long voucherId) {
+        jdbc.update("INSERT INTO tb_notification_task(template,business_id,user_id,follow_id,binding_id) "
+                + "SELECT ?,v.id,f.user_id,f.id,e.binding_id FROM tb_voucher v "
+                + "JOIN tb_seckill_voucher sv ON sv.voucher_id=v.id "
+                + "JOIN tb_shop_follow f ON f.shop_id=v.shop_id JOIN tb_notification_email e ON e.user_id=f.user_id "
+                + "WHERE v.id=? AND v.type=1 AND v.status=1 AND sv.end_time>NOW() AND sv.stock>0 "
+                + "AND (v.valid_until IS NULL OR v.valid_until>NOW()) ON DUPLICATE KEY UPDATE business_id=VALUES(business_id)",
+                NotificationTemplate.LISTING_EMAIL.name(), voucherId);
     }
 
     /**

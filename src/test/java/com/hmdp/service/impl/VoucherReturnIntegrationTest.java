@@ -30,7 +30,6 @@ import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.Mockito.mock;
 
 /** 本地集成测试只操作当前连接的临时表和 Redis 15 号库中的独立测试券。 */
 @EnabledIfEnvironmentVariable(named = "RUN_VOUCHER_RETURN_IT", matches = "true")
@@ -133,7 +132,13 @@ class VoucherReturnIntegrationTest {
             ReflectionTestUtils.setField(orders, "baseMapper", session.getMapper(VoucherOrderMapper.class));
             ReflectionTestUtils.setField(orders, "voucherService", vouchers);
             ReflectionTestUtils.setField(orders, "seckillVoucherService", flash);
-            ReflectionTestUtils.setField(orders, "orderNotifications", mock(OrderNotificationService.class));
+            db.execute("CREATE TEMPORARY TABLE tb_order_notification (order_id BIGINT, user_id BIGINT, "
+                    + "voucher_id BIGINT, channel VARCHAR(20), title VARCHAR(50), content TEXT, "
+                    + "UNIQUE KEY (order_id, channel)) ENGINE=InnoDB");
+            db.execute("CREATE TEMPORARY TABLE tb_notification_task (template VARCHAR(48),business_id BIGINT,"
+                    + "user_id BIGINT,UNIQUE KEY(template,business_id,user_id)) ENGINE=InnoDB");
+            OrderNotificationService notifications = new OrderNotificationService(db);
+            ReflectionTestUtils.setField(orders, "orderNotifications", notifications);
             ReflectionTestUtils.setField(orders, "stringRedisTemplate", redis);
             UserDTO user = new UserDTO();
             user.setId(42L);
@@ -141,6 +146,10 @@ class VoucherReturnIntegrationTest {
             for (long id : new long[]{1, 2}) {
                 long first = claim(orders, tx, id);
                 assertEquals(first, claim(orders, tx, id));
+                assertEquals("你的普通券已领取，领取编号 " + first + "。",
+                        db.queryForObject("SELECT content FROM tb_order_notification WHERE order_id=? "
+                                + "AND user_id=42 AND voucher_id=? AND channel='INBOX' AND title='普通券领取成功'",
+                                String.class, first, id));
                 user.setId(43L);
                 assertFalse(returns.returnVoucher(first).getSuccess());
                 user.setId(42L);
@@ -167,6 +176,8 @@ class VoucherReturnIntegrationTest {
                 }
                 assertThrows(BusinessException.class, () -> returns.returnVoucher(second));
             }
+            assertEquals(4, db.queryForObject("SELECT COUNT(*) FROM tb_order_notification", Integer.class));
+            assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM tb_notification_task", Integer.class));
             assertEquals(1, ((List<?>) wallet.list(2).getData()).size());
             assertEquals(2, ((List<?>) wallet.list(3).getData()).size());
             assertFalse(wallet.list(5).getSuccess());
@@ -190,6 +201,11 @@ class VoucherReturnIntegrationTest {
                     assertEquals("0", redis.opsForValue().get(stock));
                 }
                 tx.executeWithoutResult(t -> orders.createVoucherOrder(order));
+                notifications.recordSeckillOrderCreated(order);
+                assertEquals(1, db.queryForObject("SELECT COUNT(*) FROM tb_notification_task "
+                        + "WHERE template='SECKILL_SMS' AND business_id=? AND user_id=42", Integer.class, orderId));
+                assertEquals("秒杀券领取成功", db.queryForObject(
+                        "SELECT title FROM tb_order_notification WHERE order_id=?", String.class, orderId));
                 assertEquals(1, ((List<?>) wallet.list(1).getData()).size());
                 if (orderId == 102) {
                     db.update("UPDATE tb_voucher_order SET return_pending=1 WHERE id=101");

@@ -5,11 +5,9 @@ import org.apache.rocketmq.spring.core.RocketMQListener;
 import org.apache.rocketmq.spring.core.RocketMQTemplate;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.SpringBootConfiguration;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
-import org.springframework.stereotype.Component;
 
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -43,14 +41,12 @@ class RocketMqCommunicationTest {
         assertEquals(message, RECEIVED_ROCKETMQ_MESSAGE.get());
     }
 
-    @SpringBootConfiguration
     @EnableAutoConfiguration
     @Import(RocketMqTestConsumer.class)
     static class RocketMqTestApplication {
     }
 
-    @Component
-    @RocketMQMessageListener(topic = ROCKETMQ_TEST_TOPIC, consumerGroup = "group1")
+    @RocketMQMessageListener(topic = ROCKETMQ_TEST_TOPIC, consumerGroup = "hmdp-test-communication")
     public static class RocketMqTestConsumer implements RocketMQListener<String> {
         @Override
         public void onMessage(String message) {

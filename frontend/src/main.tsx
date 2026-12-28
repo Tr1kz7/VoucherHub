@@ -20,6 +20,7 @@ const navigation = [
 ]
 
 function Shell() {
+  const { hasUnread } = useSession()
   const { pathname, search } = useLocation()
   useEffect(() => {
     window.scrollTo(0, 0)
@@ -31,7 +32,9 @@ function Shell() {
         <Link className="brand" to="/"><span className="brand-icon"><MapPin size={22} /></span>券券通</Link>
         <nav className="nav" aria-label="主导航">
           {navigation.map(({ to, title, icon: Icon }) => <NavLink key={to} to={to} end={to === '/'}>
-            <Icon size={19} strokeWidth={1.8} /><span>{title}</span>
+            <span className="nav-icon"><Icon size={19} strokeWidth={1.8} />
+              {to === '/inbox' && hasUnread && <span className="unread-dot" role="img" aria-label="有未读通知" />}
+            </span><span>{title}</span>
           </NavLink>)}
         </nav>
       </div>

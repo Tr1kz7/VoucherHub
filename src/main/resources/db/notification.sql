@@ -32,3 +32,50 @@ SET @notification_schema_upgrade = IF(
 PREPARE notification_schema_statement FROM @notification_schema_upgrade;
 EXECUTE notification_schema_statement;
 DEALLOCATE PREPARE notification_schema_statement;
+
+CREATE TABLE IF NOT EXISTS tb_shop_follow (
+    id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    user_id BIGINT NOT NULL,
+    shop_id BIGINT NOT NULL,
+    created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    UNIQUE KEY uk_user_shop (user_id, shop_id),
+    KEY idx_shop_user (shop_id, user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS tb_notification_email (
+    user_id BIGINT NOT NULL PRIMARY KEY,
+    email VARCHAR(254) NOT NULL,
+    binding_id CHAR(36) NOT NULL,
+    live BOOLEAN NOT NULL,
+    verified_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    UNIQUE KEY uk_verified_email (email, live)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- 外部投递使用业务事件和收件人去重，不保存验证码、手机号或收件地址。
+CREATE TABLE IF NOT EXISTS tb_notification_task (
+    id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    template VARCHAR(48) NOT NULL,
+    business_id BIGINT NOT NULL,
+    user_id BIGINT NOT NULL,
+    follow_id BIGINT NULL,
+    binding_id CHAR(36) NULL,
+    state VARCHAR(16) NOT NULL DEFAULT 'PENDING',
+    attempts INT NOT NULL DEFAULT 0,
+    retry_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    finished_at DATETIME(3) NULL,
+    last_error VARCHAR(96) NULL,
+    sms_request_id VARCHAR(80) NULL,
+    UNIQUE KEY uk_template_event_user (template, business_id, user_id),
+    KEY idx_pending (template, state, retry_at, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+SET @sms_schema_upgrade = IF(
+    EXISTS (SELECT 1 FROM information_schema.columns
+            WHERE table_schema = DATABASE() AND table_name = 'tb_notification_task' AND column_name = 'sms_request_id'),
+    'DO 0',
+    'ALTER TABLE tb_notification_task ADD COLUMN sms_request_id VARCHAR(80) NULL'
+);
+PREPARE sms_schema_statement FROM @sms_schema_upgrade;
+EXECUTE sms_schema_statement;
+DEALLOCATE PREPARE sms_schema_statement;
