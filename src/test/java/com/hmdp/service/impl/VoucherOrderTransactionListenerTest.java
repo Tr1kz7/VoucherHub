@@ -22,14 +22,27 @@ class VoucherOrderTransactionListenerTest {
         VoucherOrderTransactionListener listener = new VoucherOrderTransactionListener();
         setField(listener, "voucherOrderService", voucherOrderService);
         VoucherOrder voucherOrder = voucherOrder();
-        when(voucherOrderService.executeSeckillScript(voucherOrder)).thenReturn(0L);
+        when(voucherOrderService.admission(voucherOrder, "RESERVE")).thenReturn("RESERVED");
 
         RocketMQLocalTransactionState state = listener.executeLocalTransaction(
                 MessageBuilder.withPayload(voucherOrder).build(),
-                voucherOrder
+                new VoucherOrderServiceImpl.Attempt(voucherOrder, false)
         );
 
         assertEquals(RocketMQLocalTransactionState.COMMIT, state);
+    }
+
+    @Test
+    void enteringRecoveryDuringHalfMessageRollsBackButKeepsTicket() throws Exception {
+        VoucherOrderServiceImpl service = mock(VoucherOrderServiceImpl.class);
+        VoucherOrderTransactionListener listener = new VoucherOrderTransactionListener();
+        setField(listener, "voucherOrderService", service);
+        VoucherOrder order = voucherOrder();
+        when(service.admission(order, "RESERVE")).thenReturn("TICKET:1");
+        VoucherOrderServiceImpl.Attempt attempt = new VoucherOrderServiceImpl.Attempt(order, false);
+        assertEquals(RocketMQLocalTransactionState.ROLLBACK,
+                listener.executeLocalTransaction(MessageBuilder.withPayload(order).build(), attempt));
+        assertEquals("TICKET:1", attempt.result);
     }
 
     @Test
@@ -44,7 +57,7 @@ class VoucherOrderTransactionListenerTest {
         RocketMQLocalTransactionState state = listener.checkLocalTransaction(message);
 
         assertEquals(RocketMQLocalTransactionState.COMMIT, state);
-        verify(voucherOrderService, never()).executeSeckillScript(voucherOrder);
+        verify(voucherOrderService, never()).admission(voucherOrder, "RESERVE");
     }
 
     @Test

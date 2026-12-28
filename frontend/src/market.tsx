@@ -126,7 +126,7 @@ function VoucherCard({ voucher, now, onReturned, onClaim }: { voucher: Voucher; 
   const login = useLoginRedirect()
   const [busy, setBusy] = useState(false)
   const [claimReceipt, setClaimReceipt] = useState<VoucherOrderReceipt>()
-  const { id: shopId } = useParams()
+  const [soldOut, setSoldOut] = useState(false)
   const { refreshUnread } = useSession()
   useEffect(() => {
     if (!claimReceipt) return
@@ -145,7 +145,7 @@ function VoucherCard({ voucher, now, onReturned, onClaim }: { voucher: Voucher; 
   const stock = voucher.stock
   const start = voucher.beginTime ? +new Date(voucher.beginTime) : -Infinity
   const end = voucher.endTime ? +new Date(voucher.endTime) : Infinity
-  const seckillUnavailable = start > now ? '未开始' : end <= now ? '已结束' : (stock ?? 0) <= 0 ? '已抢完' : ''
+  const seckillUnavailable = start > now ? '未开始' : end <= now ? '已结束' : soldOut || (stock ?? 0) <= 0 ? '已抢完' : ''
   const normalUnavailable = stock != null && stock <= 0
   const unavailable = seckill ? seckillUnavailable : normalUnavailable ? '已领完' : ''
   const buttonLabel = seckill ? '立即抢购' : '免费领取'
@@ -162,14 +162,23 @@ function VoucherCard({ voucher, now, onReturned, onClaim }: { voucher: Voucher; 
           // 预扣成功后仍需等待消费者创建订单，只确认本次抢购返回的订单号。
           for (const delay of [350, 700, 1200, 2000, 3000, 4000, 5000]) {
             await new Promise(resolve => window.setTimeout(resolve, delay))
-            const items = await api<Voucher[]>(`/voucher/list/${shopId}`, { signal })
-            if (items.some(item => item.orderStatus === 1 && item.returnOrderId === String(id))) {
+            const result = await api<string>(`/voucher-order/seckill/${id}`, { signal })
+            if (result === 'CLAIMED') {
               setClaimReceipt({ orderId: String(id), status: 1 })
+              return
+            }
+            if (result === 'SOLD_OUT') { setSoldOut(true); return }
+            if (result !== 'PENDING') {
+              setError(result === 'CLOSED' ? '抢领活动已结束' :
+                result === 'DUPLICATE' || result === 'INACTIVE' ? '请到券包查看领取记录' : '领取失败，请稍后重试')
               return
             }
           }
         } catch (error) {
-          if (!signal.aborted) throw error
+          if (!signal.aborted) {
+            if (errorText(error) === '库存不足') { setSoldOut(true); return }
+            throw error
+          }
         }
         setError('暂未确认抢购结果，请稍后到券包查看。')
       } else {

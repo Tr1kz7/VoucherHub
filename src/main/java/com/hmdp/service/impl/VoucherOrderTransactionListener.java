@@ -22,17 +22,11 @@ public class VoucherOrderTransactionListener implements RocketMQLocalTransaction
 
     @Override
     public RocketMQLocalTransactionState executeLocalTransaction(Message message, Object arg) {
-        // arg 来自 sendMessageInTransaction 的第三个参数，保存了本次秒杀请求的订单信息。
-        VoucherOrder voucherOrder = (VoucherOrder) arg;
-        // 本地事务只做 Redis 层面的资格校验和预扣，不直接写数据库，缩短抢券接口耗时。
-        Long result = voucherOrderService.executeSeckillScript(voucherOrder);
-        if (result == null || result != 0) {
-            // Lua 返回非 0 时回滚半消息，消费者不会收到这笔订单。
-            VoucherOrderServiceImpl.recordSeckillFailMessage(voucherOrder.getId(), result);
-            return RocketMQLocalTransactionState.ROLLBACK;
-        }
-        // Redis 预扣成功后提交消息，后续由消费者异步完成数据库落库。
-        return RocketMQLocalTransactionState.COMMIT;
+        VoucherOrderServiceImpl.Attempt attempt = (VoucherOrderServiceImpl.Attempt) arg;
+        attempt.result = voucherOrderService.admission(attempt.order, attempt.draining ? "DRAIN" : "RESERVE");
+        // 已排队的请求回滚本次半消息，轮到队首时使用原订单号重新发送。
+        return "RESERVED".equals(attempt.result)
+                ? RocketMQLocalTransactionState.COMMIT : RocketMQLocalTransactionState.ROLLBACK;
     }
 
     @Override

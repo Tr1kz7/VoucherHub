@@ -13,9 +13,9 @@ import com.hmdp.notification.OrderNotificationService;
 import com.hmdp.service.ISeckillVoucherService;
 import com.hmdp.service.IVoucherOrderService;
 import com.hmdp.service.IVoucherService;
+import com.hmdp.service.OrderCreateResult;
 import com.hmdp.utils.RedisIdWorker;
 import com.hmdp.utils.UserHolder;
-import lombok.extern.slf4j.Slf4j;
 import org.apache.rocketmq.client.producer.LocalTransactionState;
 import org.apache.rocketmq.client.producer.TransactionSendResult;
 import org.apache.rocketmq.spring.core.RocketMQTemplate;
@@ -30,17 +30,14 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Collections;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 优惠券订单服务。
  *
- * 秒杀请求线程负责生成订单号并发送 RocketMQ 事务消息；本地事务执行 Lua 脚本完成
- * Redis 库存预扣和一人一单校验，消息提交后由消费者异步创建数据库订单。
+ * 校准期间保留排队订单号。轮到预扣时由 RocketMQ 本地事务调用 Lua，
+ * 校验资格并预扣库存，事务消息提交后消费者异步创建数据库订单。
  */
 @Service
-@Slf4j
 public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, VoucherOrder> implements IVoucherOrderService {
     private static final int NORMAL_VOUCHER_TYPE = 0;
     private static final int ON_SALE_STATUS = 1;
@@ -60,15 +57,22 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
     public static final String USER_ID_HEADER = "userId";
     public static final String VOUCHER_ID_HEADER = "voucherId";
 
-    // 秒杀资格判断脚本：负责 Redis 库存校验、一人一单校验和库存预扣。
-    private static final DefaultRedisScript<Long> SECKILL_SCRIPT;
-    // 事务监听器执行本地事务，Controller 线程负责返回结果；这里用订单 id 临时传递失败原因。
-    private static final Map<Long, String> SECKILL_FAIL_MESSAGES = new ConcurrentHashMap<>();
-
+    private static final DefaultRedisScript<String> SECKILL_SCRIPT = new DefaultRedisScript<>();
     static {
-        SECKILL_SCRIPT = new DefaultRedisScript<>();
         SECKILL_SCRIPT.setLocation(new ClassPathResource("seckill.lua"));
-        SECKILL_SCRIPT.setResultType(Long.class);
+        SECKILL_SCRIPT.setResultType(String.class);
+    }
+
+    // 本地事务回调是同步的。每次发送单独保存结果，避免在静态 Map 中遗留排队或重试记录。
+    static final class Attempt {
+        final VoucherOrder order;
+        final boolean draining;
+        String result;
+
+        Attempt(VoucherOrder order, boolean draining) {
+            this.order = order;
+            this.draining = draining;
+        }
     }
 
     @Autowired
@@ -146,70 +150,68 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
         return Result.ok(new VoucherOrderReceipt(order.getId().toString(), order.getStatus(), stock));
     }
 
-    /**
-     * 处理用户抢领秒杀券请求。
-     *
-     * 请求线程只生成订单号并发送 RocketMQ 事务消息，真正的资格校验和 Redis 预扣在本地事务回调中完成。
-     */
     @Override
     public Result seckillVoucher(Long voucherId) {
-        // 当前线程里的用户来自登录拦截器，秒杀下单必须基于当前登录用户。
         Long userId = UserHolder.getUser().getId();
         if (!baseMapper.isSeckillOpen(voucherId)) {
             return Result.fail("抢领活动未开始、已结束或已下架");
         }
-        // 先生成订单 id，后续 RocketMQ 消息、Redis 预扣、数据库落库都使用同一个 id。
-        long orderId = redisIdWorker.nextId("order:");
-
-        // 构造即将发送到 RocketMQ 的订单消息，真正落库由消费者异步完成。
-        VoucherOrder voucherOrder = new VoucherOrder();
-        voucherOrder.setId(orderId);
-        voucherOrder.setUserId(userId);
-        voucherOrder.setVoucherId(voucherId);
-
-        // 发送事务消息：RocketMQ 先保存半消息，再回调本地事务执行 Lua 校验和 Redis 预扣。
-        TransactionSendResult sendResult = sendVoucherOrderInTransaction(voucherOrder);
-        if (sendResult.getLocalTransactionState() == LocalTransactionState.ROLLBACK_MESSAGE) {
-            // 本地事务回滚说明库存不足、重复下单或 Lua 执行失败，直接返回失败原因。
-            return Result.fail(getAndRemoveSeckillFailMessage(orderId));
+        VoucherOrder order = new VoucherOrder().setUserId(userId).setVoucherId(voucherId)
+                .setId(redisIdWorker.nextId("order:"));
+        // 校准期间直接入队。正常请求进入 MQ 后仍需再次检查，处理发送半消息时状态变化的情况。
+        String result = admission(order, "CHECK");
+        if ("PASS".equals(result)) {
+            Attempt attempt = new Attempt(order, false);
+            TransactionSendResult sent = sendVoucherOrderInTransaction(attempt);
+            result = attempt.result;
+            if (sent.getLocalTransactionState() == LocalTransactionState.COMMIT_MESSAGE) {
+                return Result.ok(order.getId());
+            }
         }
-        // 本地事务提交后，消费者才能收到消息并异步创建数据库订单。
-        return Result.ok(orderId);
+        if (result != null && result.startsWith("TICKET:")) {
+            return Result.ok(Long.valueOf(result.substring(7)));
+        }
+        if ("SOLD_OUT".equals(result)) return Result.fail("库存不足");
+        if ("DUPLICATE".equals(result)) return Result.fail("不能重复领取");
+        if ("RESERVED".equals(result)) return Result.ok(order.getId());
+        return Result.fail("暂时无法领取，请稍后重试");
     }
 
-    /**
-     * 发送秒杀订单事务消息。
-     *
-     * RocketMQ 会先保存半消息，再执行本地 Lua 事务；只有 Lua 返回成功，订单消息才会提交给消费者。
-     */
-    public TransactionSendResult sendVoucherOrderInTransaction(VoucherOrder voucherOrder) {
-        // 发送半消息后，RocketMQ 会回调本地事务监听器执行 Lua；提交后消费者才能收到订单。
-        Message<VoucherOrder> message = MessageBuilder.withPayload(voucherOrder)
-                // 订单关键字段写入 header，保证事务回查时即使 payload 被序列化也能还原订单身份。
-                .setHeader(ORDER_ID_HEADER, voucherOrder.getId())
-                .setHeader(USER_ID_HEADER, voucherOrder.getUserId())
-                .setHeader(VOUCHER_ID_HEADER, voucherOrder.getVoucherId())
+    /** 仅凭当前用户在数据库中的订单确认成功。失败记录有时限，缺失时仍按待确认处理。 */
+    @Override
+    public Result seckillResult(Long orderId) {
+        Long userId = UserHolder.getUser().getId();
+        VoucherOrder order = query().select("id", "status").eq("id", orderId).eq("user_id", userId).one();
+        if (order != null) {
+            return Result.ok(Integer.valueOf(ORDER_CLAIMED).equals(order.getStatus()) ? "CLAIMED" : "INACTIVE");
+        }
+        String reason = stringRedisTemplate.opsForValue().get(RedisConstants.SECKILL_FAILURE + userId + ":" + orderId);
+        return Result.ok(reason == null ? "PENDING" : reason);
+    }
+
+    TransactionSendResult sendVoucherOrderInTransaction(Attempt attempt) {
+        VoucherOrder order = attempt.order;
+        Message<VoucherOrder> message = MessageBuilder.withPayload(order)
+                .setHeader(ORDER_ID_HEADER, order.getId())
+                .setHeader(USER_ID_HEADER, order.getUserId())
+                .setHeader(VOUCHER_ID_HEADER, order.getVoucherId())
                 .build();
-        // 第三个参数会原样传给 executeLocalTransaction，用来执行本地 Lua 事务。
-        return rocketMQTemplate.sendMessageInTransaction(VOUCHER_ORDER_TOPIC, message, voucherOrder);
+        return rocketMQTemplate.sendMessageInTransaction(VOUCHER_ORDER_TOPIC, message, attempt);
     }
 
-    /**
-     * 执行 Redis 秒杀预扣脚本。
-     *
-     * Lua 中一次性完成库存校验、一人一单校验、库存预扣和预扣凭证写入，避免高并发下状态被拆开。
-     */
-    public Long executeSeckillScript(VoucherOrder voucherOrder) {
-        // Lua 脚本在 Redis 内原子执行，避免高并发下库存校验和一人一单校验被打断。
-        return stringRedisTemplate.execute(
-                SECKILL_SCRIPT,
-                // 当前脚本只使用 ARGV，不需要 KEYS；所有 key 在脚本内部按业务前缀拼接。
-                Collections.emptyList(),
-                voucherOrder.getVoucherId().toString(),
-                voucherOrder.getUserId().toString(),
-                voucherOrder.getId().toString(),
-                String.valueOf(System.currentTimeMillis())
-        );
+    VoucherOrder waitingHead(long voucherId) {
+        String head = stringRedisTemplate.execute(SECKILL_SCRIPT, Collections.emptyList(),
+                String.valueOf(voucherId), "HEAD");
+        if (head == null) return null;
+        String[] parts = head.split(":");
+        return new VoucherOrder().setVoucherId(voucherId)
+                .setId(Long.valueOf(parts[0])).setUserId(Long.valueOf(parts[1]));
+    }
+
+    String admission(VoucherOrder order, String operation) {
+        return stringRedisTemplate.execute(SECKILL_SCRIPT, Collections.emptyList(),
+                order.getVoucherId().toString(), operation, order.getUserId().toString(), order.getId().toString(),
+                String.valueOf(System.currentTimeMillis()));
     }
 
     /**
@@ -226,27 +228,6 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
     }
 
     /**
-     * 记录秒杀本地事务失败原因。
-     *
-     * 事务监听器和接口线程通过订单 id 临时传递失败信息，便于接口返回库存不足或重复领取。
-     */
-    public static void recordSeckillFailMessage(Long orderId, Long result) {
-        // 事务监听器和请求线程不在同一个调用栈里，用订单 id 临时保存失败原因给接口返回。
-        SECKILL_FAIL_MESSAGES.put(orderId, result != null && result == 1 ? "库存不足" : "不能重复领取");
-    }
-
-    /**
-     * 读取并删除秒杀失败原因。
-     *
-     * 失败原因只给本次接口响应使用一次，取出后立刻删除，避免内存里的临时状态长期堆积。
-     */
-    private String getAndRemoveSeckillFailMessage(Long orderId) {
-        // 失败原因只需要返回一次，取出后立即删除，避免长期占用内存。
-        String message = SECKILL_FAIL_MESSAGES.remove(orderId);
-        return message == null ? "领取失败" : message;
-    }
-
-    /**
      * 创建数据库秒杀订单。
      *
      * Redis 只负责提前挡住超卖和重复请求，数据库这里仍要做最终校验和库存扣减，
@@ -255,14 +236,14 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
      */
     @Override
     @Transactional
-    public void createVoucherOrder(VoucherOrder voucherOrder) {
+    public OrderCreateResult createVoucherOrder(VoucherOrder voucherOrder) {
         Long userId = voucherOrder.getUserId();
         // Redis 已经做过一人一单校验，这里再查数据库兜底，防止消息重复投递造成重复订单。
-        int count = query().eq("user_id", userId).eq("voucher_id", voucherOrder.getVoucherId())
-                .eq("claim_slot", 1).count();
-        if (count > 0) {
-            log.error("不允许重复下单");
-            return;
+        VoucherOrder existing = query().select("id").eq("user_id", userId)
+                .eq("voucher_id", voucherOrder.getVoucherId()).eq("claim_slot", 1).one();
+        if (existing != null) {
+            return existing.getId().equals(voucherOrder.getId())
+                    ? OrderCreateResult.ALREADY_EXISTS : OrderCreateResult.DUPLICATE_ORDER;
         }
 
         // 数据库库存再做一次乐观扣减，保证最终落库时库存不会扣成负数。
@@ -273,8 +254,8 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
                 .eq("voucher_id", voucherOrder.getVoucherId()).gt("stock", 0)
                 .update();
         if (!success) {
-            log.error("库存不足");
-            return;
+            return seckillVoucherService.getById(voucherOrder.getVoucherId()) == null
+                    ? OrderCreateResult.VOUCHER_NOT_FOUND : OrderCreateResult.OUT_OF_STOCK;
         }
 
         // 库存扣减成功后保存订单，方法整体由 Spring 事务保证原子性。
@@ -284,5 +265,6 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
         }
         // 待投递任务与订单在同一个事务中提交，通知记录写入失败时订单和扣减也一起回滚。
         orderNotifications.recordSeckillOrderCreated(voucherOrder);
+        return OrderCreateResult.SUCCESS;
     }
 }

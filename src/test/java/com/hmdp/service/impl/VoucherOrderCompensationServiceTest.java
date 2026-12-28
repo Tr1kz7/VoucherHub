@@ -3,6 +3,7 @@ package com.hmdp.service.impl;
 import com.hmdp.constant.RedisConstants;
 import com.hmdp.entity.VoucherOrder;
 import com.hmdp.service.IVoucherOrderService;
+import com.hmdp.service.OrderCreateResult;
 import org.junit.jupiter.api.Test;
 import org.redisson.api.RLock;
 import org.redisson.api.RedissonClient;
@@ -16,6 +17,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -51,7 +53,6 @@ class VoucherOrderCompensationServiceTest {
     void consumerClearsReservationAfterDatabaseConfirmation() {
         TestableVoucherOrderCompensationService service = new TestableVoucherOrderCompensationService();
         service.existsResults.add(false);
-        service.existsResults.add(true);
         VoucherOrder order = voucherOrder();
 
         assertTrue(service.confirmConsumedOrder(order));
@@ -104,7 +105,6 @@ class VoucherOrderCompensationServiceTest {
     void retryCreateThenClearWhenOrderCanBeMadeUp() {
         TestableVoucherOrderCompensationService service = new TestableVoucherOrderCompensationService();
         service.existsResults.add(false);
-        service.existsResults.add(true);
 
         boolean success = service.makeUpOrRollbackReservedOrder(voucherOrder());
 
@@ -115,18 +115,37 @@ class VoucherOrderCompensationServiceTest {
     }
 
     @Test
-    void rollbackWhenMakeUpStillHasNoDbOrder() {
+    void consumerAndScannerStopOnSoldOutWithoutReturningPhantomStock() {
+        for (boolean scanner : new boolean[]{true, false}) {
+            TestableVoucherOrderCompensationService service = new TestableVoucherOrderCompensationService();
+            service.existsResults.add(false);
+            service.result = OrderCreateResult.OUT_OF_STOCK;
+            assertFalse(scanner ? service.makeUpOrRollbackReservedOrder(voucherOrder())
+                    : service.confirmConsumedOrder(voucherOrder()));
+            assertEquals("SOLD_OUT", service.reason);
+            assertEquals(0, service.rollbackCount);
+            assertEquals(0, service.clearCount);
+        }
+    }
+
+    @Test
+    void unknownTransactionOutcomeKeepsReservationForRetry() {
         TestableVoucherOrderCompensationService service = new TestableVoucherOrderCompensationService();
         service.existsResults.add(false);
-        service.existsResults.add(false);
-        service.reservedOrderExists = true;
-
-        boolean success = service.makeUpOrRollbackReservedOrder(voucherOrder());
-
-        assertFalse(success);
-        assertEquals(1, service.createCount);
+        service.failure = new IllegalStateException("commit unknown");
+        assertThrows(IllegalStateException.class, () -> service.makeUpOrRollbackReservedOrder(voucherOrder()));
         assertEquals(0, service.clearCount);
-        assertEquals(1, service.rollbackCount);
+        assertEquals(0, service.rollbackCount);
+        assertEquals(null, service.reason);
+    }
+
+    @Test
+    void lateDeadLetterCannotReopenTerminatedReservation() {
+        TestableVoucherOrderCompensationService service = new TestableVoucherOrderCompensationService();
+        service.existsResults.add(false);
+        service.reservedOrderExists = false;
+        assertFalse(service.rollbackDeadLetterOrder(voucherOrder()));
+        assertEquals(0, service.rollbackCount);
     }
 
     @Test
@@ -190,9 +209,20 @@ class VoucherOrderCompensationServiceTest {
             return existsResults.remove(0);
         }
 
+        private OrderCreateResult result = OrderCreateResult.SUCCESS;
+        private RuntimeException failure;
+        private String reason;
+
         @Override
-        protected void createVoucherOrder(VoucherOrder voucherOrder) {
+        protected void terminate(VoucherOrder order, String reason) {
+            this.reason = reason;
+        }
+
+        @Override
+        protected OrderCreateResult createVoucherOrder(VoucherOrder voucherOrder) {
             createCount++;
+            if (failure != null) throw failure;
+            return result;
         }
 
         @Override

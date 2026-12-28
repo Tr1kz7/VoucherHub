@@ -3,6 +3,7 @@ package com.hmdp.service.impl;
 import com.hmdp.constant.RedisConstants;
 import com.hmdp.entity.VoucherOrder;
 import com.hmdp.service.IVoucherOrderService;
+import com.hmdp.service.OrderCreateResult;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.ClassPathResource;
@@ -107,120 +108,64 @@ public class VoucherOrderCompensationService {
         );
     }
 
-    /**
-     * 回滚 Redis 预扣库存和一人一单标记。
-     *
-     * 用 Lua 原子执行，避免死信消费者和定时扫描同时处理同一订单时重复恢复库存。
-     */
-    public void rollbackReservedOrder(VoucherOrder voucherOrder) {
-        // Redis 回滚必须走 Lua 原子完成：删除预扣凭证、恢复库存、移除用户领取标记要么一起成功，要么一起不做。
-        stringRedisTemplate.execute(
-                ROLLBACK_SECKILL_SCRIPT,
-                Collections.emptyList(),
-                voucherOrder.getVoucherId().toString(),
-                voucherOrder.getUserId().toString(),
-                buildReservedOrderMember(voucherOrder)
-        );
+    /** 死信也走相同的终止流程，不根据订单缺失直接归还库存。 */
+    public void rollbackReservedOrder(VoucherOrder order) {
+        terminate(order, "FAILED");
     }
 
-    /**
-     * 确认正常 RocketMQ 消费到的订单是否成功落库。
-     *
-     * 如果数据库已有订单则清理预扣凭证；如果订单未落库但预扣凭证存在，则尝试创建订单；
-     * 如果预扣凭证已经不存在，说明补偿任务已经处理过，当前迟到消息不能再落库。
-     */
-    public boolean confirmConsumedOrder(VoucherOrder voucherOrder) {
-        // 同一用户对同一张券的消费和补偿串行处理，避免落库与回滚交叉执行。
-        return executeWithUserVoucherLock(voucherOrder, () -> doConfirmConsumedOrder(voucherOrder));
+    protected void terminate(VoucherOrder order, String reason) {
+        Long changed = stringRedisTemplate.execute(ROLLBACK_SECKILL_SCRIPT, Collections.emptyList(),
+                order.getVoucherId().toString(), order.getUserId().toString(),
+                buildReservedOrderMember(order), reason);
+        if (changed == null) throw new IllegalStateException("预扣终止结果未知");
+        if (changed == 1) {
+            log.warn("秒杀预扣已终止，等待库存校准，voucherId={}，orderId={}，reason={}",
+                    order.getVoucherId(), order.getId(), reason);
+        }
     }
 
-    /**
-     * 执行正常消费确认的具体业务分支。
-     *
-     * 外层方法已经拿到用户和优惠券对应的锁，这里只处理订单与预扣凭证的状态转换。
-     */
-    private boolean doConfirmConsumedOrder(VoucherOrder voucherOrder) {
-        if (existsVoucherOrder(voucherOrder)) {
-            // RocketMQ 至少一次投递可能带来重复消息，数据库已经有订单时只清理预扣凭证即可。
-            clearReservedOrder(voucherOrder);
+    public boolean confirmConsumedOrder(VoucherOrder order) {
+        return executeWithUserVoucherLock(order, () -> settle(order, false));
+    }
+
+    public boolean makeUpOrRollbackReservedOrder(VoucherOrder order) {
+        return executeWithUserVoucherLock(order, () -> settle(order, false));
+    }
+
+    public boolean rollbackDeadLetterOrder(VoucherOrder order) {
+        return executeWithUserVoucherLock(order, () -> settle(order, true));
+    }
+
+    /** 返回值仅表示订单是否存在。业务拒绝和过期消息都已处理完毕，只有异常需要重试。 */
+    private boolean settle(VoucherOrder order, boolean deadLetter) {
+        if (existsVoucherOrder(order)) {
+            clearReservedOrder(order);
             return true;
         }
-        if (!hasReservedOrder(voucherOrder)) {
-            // 预扣凭证不存在且数据库也没有订单，说明补偿任务已经回滚，迟到消息不能再创建订单。
-            log.warn("秒杀订单预扣凭证已不存在，跳过迟到消息，orderId={}", voucherOrder.getId());
+        if (!hasReservedOrder(order)) return false;
+        if (deadLetter) {
+            rollbackReservedOrder(order);
             return false;
         }
-        createVoucherOrder(voucherOrder);
-        if (existsVoucherOrder(voucherOrder)) {
-            // 只有确认数据库真的落库成功后才删除预扣凭证，避免 createVoucherOrder 内部失败但消息被误认为成功。
-            clearReservedOrder(voucherOrder);
-            return true;
+        // 事务通过代理返回后才确认。异常直接向上传播，不能把提交结果未知当成库存不足。
+        OrderCreateResult result = createVoucherOrder(order);
+        switch (result) {
+            case SUCCESS:
+            case ALREADY_EXISTS:
+                clearReservedOrder(order);
+                return true;
+            case OUT_OF_STOCK:
+                terminate(order, "SOLD_OUT");
+                return false;
+            case DUPLICATE_ORDER:
+                terminate(order, "DUPLICATE");
+                return false;
+            case VOUCHER_NOT_FOUND:
+                terminate(order, "CLOSED");
+                return false;
+            default:
+                throw new IllegalStateException("未处理的订单结果 " + result);
         }
-        return false;
-    }
-
-    /**
-     * 对扫描到的超时预扣订单执行补单或回滚。
-     *
-     * 这是定时扫描器的主入口，优先补单，补单仍失败时才释放 Redis 预扣库存。
-     */
-    public boolean makeUpOrRollbackReservedOrder(VoucherOrder voucherOrder) {
-        // 扫描器和主消费者共用同一把锁，防止订单刚在创建时又被扫描器判定为超时预扣。
-        return executeWithUserVoucherLock(voucherOrder, () -> doMakeUpOrRollbackReservedOrder(voucherOrder));
-    }
-
-    /**
-     * 执行扫描补偿的具体业务分支。
-     *
-     * 补单前会再次确认预扣凭证仍存在，防止扫描器拿到旧快照后错误处理已经被其他任务回滚的订单。
-     */
-    private boolean doMakeUpOrRollbackReservedOrder(VoucherOrder voucherOrder) {
-        if (existsVoucherOrder(voucherOrder)) {
-            // 数据库已有订单，说明主消费者已经成功过，只需要清理遗留的 Redis 预扣记录。
-            clearReservedOrder(voucherOrder);
-            return true;
-        }
-        if (!hasReservedOrder(voucherOrder)) {
-            // 预扣凭证已经被其他消费者或补偿任务删除，当前扫描快照过期，不能再补单或回滚。
-            log.warn("秒杀预扣凭证已被处理，跳过补单扫描，orderId={}", voucherOrder.getId());
-            return false;
-        }
-        createVoucherOrder(voucherOrder);
-        if (existsVoucherOrder(voucherOrder)) {
-            // 补单成功后清理预扣记录，避免扫描器下一轮重复处理同一笔订单。
-            clearReservedOrder(voucherOrder);
-            return true;
-        }
-        // 补单仍未产生数据库订单，说明这笔预扣已经无法闭环，需要回滚 Redis 库存和一人一单标记。
-        rollbackReservedOrder(voucherOrder);
-        return false;
-    }
-
-    /**
-     * 处理 RocketMQ 死信订单。
-     *
-     * 死信表示正常消费已经多次失败，所以这里不再主动补单；
-     * 数据库没有订单时直接回滚 Redis 预扣，避免库存长期被占用。
-     */
-    public boolean rollbackDeadLetterOrder(VoucherOrder voucherOrder) {
-        // 死信处理也要先进同一把锁，避免主消费者最后一次重试正在落库时被提前回滚 Redis 预扣。
-        return executeWithUserVoucherLock(voucherOrder, () -> doRollbackDeadLetterOrder(voucherOrder));
-    }
-
-    /**
-     * 执行死信订单兜底的具体业务分支。
-     *
-     * 先查数据库是为了防止某次重试其实已经落库成功，死信到达后不能把已经成功的订单回滚掉。
-     */
-    private boolean doRollbackDeadLetterOrder(VoucherOrder voucherOrder) {
-        if (existsVoucherOrder(voucherOrder)) {
-            // 消息进入死信队列前可能已经有某次重试落库成功，不能因为死信记录再回滚库存。
-            clearReservedOrder(voucherOrder);
-            return true;
-        }
-        // 死信消息代表主消费者多次重试仍失败，此时不再继续创建订单，直接释放 Redis 预扣资源。
-        rollbackReservedOrder(voucherOrder);
-        return false;
     }
 
     /**
@@ -263,7 +208,7 @@ public class VoucherOrderCompensationService {
      *
      * 实际扣减数据库库存和保存订单仍复用原有事务方法，保证正常消费和补单路径规则一致。
      */
-    protected void createVoucherOrder(VoucherOrder voucherOrder) {
-        voucherOrderService.createVoucherOrder(voucherOrder);
+    protected OrderCreateResult createVoucherOrder(VoucherOrder voucherOrder) {
+        return voucherOrderService.createVoucherOrder(voucherOrder);
     }
 }
