@@ -28,13 +28,14 @@ class VoucherOrderRocketMqTest {
         voucherOrder.setUserId(2L);
         voucherOrder.setVoucherId(3L);
 
-        service.sendVoucherOrderInTransaction(voucherOrder);
+        VoucherOrderServiceImpl.Attempt attempt = new VoucherOrderServiceImpl.Attempt(voucherOrder, false);
+        service.sendVoucherOrderInTransaction(attempt);
 
         ArgumentCaptor<Message> messageCaptor = ArgumentCaptor.forClass(Message.class);
         verify(rocketMQTemplate).sendMessageInTransaction(
                 eq(VoucherOrderServiceImpl.VOUCHER_ORDER_TOPIC),
                 messageCaptor.capture(),
-                eq(voucherOrder)
+                eq(attempt)
         );
         assertSame(voucherOrder, messageCaptor.getValue().getPayload());
         assertEquals(voucherOrder.getId(), messageCaptor.getValue().getHeaders().get(VoucherOrderServiceImpl.ORDER_ID_HEADER));

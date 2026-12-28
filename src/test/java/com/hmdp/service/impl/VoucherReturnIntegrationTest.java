@@ -186,7 +186,7 @@ class VoucherReturnIntegrationTest {
             redis.opsForValue().set(stock, "1");
             for (long orderId : new long[]{101,102}) {
                 VoucherOrder order = new VoucherOrder().setId(orderId).setVoucherId(vid).setUserId(42L);
-                assertEquals(0L, orders.executeSeckillScript(order));
+                assertEquals("RESERVED", orders.admission(order, "RESERVE"));
                 assertTrue(orders.hasReservedOrderInRedis(order));
                 if (orderId == 102) {
                     VoucherOrder previous = new VoucherOrder().setId(101L).setVoucherId(vid).setUserId(42L);

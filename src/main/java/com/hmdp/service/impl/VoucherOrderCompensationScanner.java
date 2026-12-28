@@ -56,19 +56,13 @@ public class VoucherOrderCompensationScanner {
     /**
      * 处理单条预扣记录。
      *
-     * 扫描器的策略是先补单，补单后仍确认没有数据库订单时再回滚库存，
+     * 扫描器的策略是先补单，明确的业务失败交给库存校准，
      * 这样可以优先保证用户已经抢到券的订单尽量闭环。
      */
     private void handleReservedOrder(String member) {
         try {
             VoucherOrder voucherOrder = voucherOrderCompensationService.parseReservedOrder(member);
-            // 扫描器先尝试补单，只有补单后仍确认没有数据库订单时才回滚 Redis 预扣库存。
-            boolean madeUp = voucherOrderCompensationService.makeUpOrRollbackReservedOrder(voucherOrder);
-            if (madeUp) {
-                log.info("秒杀预扣订单补单完成，orderId={}", voucherOrder.getId());
-            } else {
-                log.warn("秒杀预扣订单补单失败，已回滚 Redis 预扣库存，member={}", member);
-            }
+            voucherOrderCompensationService.makeUpOrRollbackReservedOrder(voucherOrder);
         } catch (Exception e) {
             // 单条异常不能影响整批扫描，避免一个坏数据把后面的预扣订单全部堵住。
             log.error("处理秒杀预扣订单异常，member={}", member, e);
