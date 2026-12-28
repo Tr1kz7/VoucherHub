@@ -4,10 +4,16 @@ package com.hmdp.controller;
 import com.hmdp.dto.Result;
 import com.hmdp.entity.Voucher;
 import com.hmdp.service.IVoucherService;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.*;
 
 import javax.annotation.Resource;
 import javax.servlet.http.HttpServletResponse;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 
 /**
  * <p>
@@ -23,6 +29,12 @@ public class VoucherController {
 
     @Resource
     private IVoucherService voucherService;
+
+    @Value("${SMTP_ENABLED:false}")
+    private boolean smtpEnabled;
+
+    @Value("${VOUCHER_PUBLISH_TOKEN:}")
+    private String voucherPublishToken;
 
     /**
      * 新增普通券
@@ -45,13 +57,19 @@ public class VoucherController {
      * @return 优惠券id
      */
     @PostMapping("seckill")
-    public Result addSeckillVoucher(@RequestBody Voucher voucher) {
+    public ResponseEntity<Result> addSeckillVoucher(@RequestBody Voucher voucher,
+                                    @RequestHeader(value = "X-Voucher-Publish-Token", required = false) String token) {
+        if (smtpEnabled && (!StringUtils.hasText(voucherPublishToken) || token == null
+                || !MessageDigest.isEqual(voucherPublishToken.getBytes(StandardCharsets.UTF_8),
+                        token.getBytes(StandardCharsets.UTF_8)))) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Result.fail("需要秒杀券发布授权"));
+        }
         if (voucher.getStock() == null || voucher.getStock() < 0 || voucher.getBeginTime() == null
                 || voucher.getEndTime() == null || !voucher.getBeginTime().isBefore(voucher.getEndTime())) {
-            return Result.fail("请填写非负库存和有效的秒杀起止时间");
+            return ResponseEntity.ok(Result.fail("请填写非负库存和有效的秒杀起止时间"));
         }
         voucherService.addSeckillVoucher(voucher);
-        return Result.ok(voucher.getId());
+        return ResponseEntity.ok(Result.ok(voucher.getId()));
     }
 
     /**

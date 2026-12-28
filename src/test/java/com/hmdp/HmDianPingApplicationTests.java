@@ -18,7 +18,7 @@ import java.util.stream.Collectors;
 
 import static com.hmdp.constant.RedisConstants.CACHE_SHOP_KEY;
 
-@SpringBootTest
+@SpringBootTest(classes = HmDianPingApplication.class)
 class HmDianPingApplicationTests {
 
     @Autowired

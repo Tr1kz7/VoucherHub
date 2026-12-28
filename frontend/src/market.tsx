@@ -4,6 +4,7 @@ import { ArrowRight, Clock3, Heart, MapPin, Navigation, Star, Ticket } from 'luc
 import { api, dateTime, errorText, formatVoucherRules, imageUrl, money, query, splitImages, type Blog, type Page, type Shop, type ShopType, type Voucher, type VoucherOrderReceipt } from './api'
 import { useSession } from './session'
 import { ReturnVoucher } from './vouchers'
+import { ShopFollow } from './subscriptions'
 import { BlogCard, Empty, LoadState, PageHeading, Photo, SearchBox, ShopCard, useLoginRedirect, useResource } from './ui'
 
 export function LikeButton({ blog }: { blog: Blog }) {
@@ -125,7 +126,14 @@ function VoucherCard({ voucher, now, onReturned, onClaim }: { voucher: Voucher; 
   const login = useLoginRedirect()
   const [busy, setBusy] = useState(false)
   const [claimReceipt, setClaimReceipt] = useState<VoucherOrderReceipt>()
-  const [accepted, setAccepted] = useState(false)
+  const { id: shopId } = useParams()
+  const { refreshUnread } = useSession()
+  useEffect(() => {
+    if (!claimReceipt) return
+    // 通知由消息队列异步投递，稍后再刷新一次未读状态。
+    const timer = window.setTimeout(refreshUnread, 1800)
+    return () => window.clearTimeout(timer)
+  }, [claimReceipt])
   const [error, setError] = useState('')
   const seckill = voucher.type === 1
   const normal = voucher.type === 0
@@ -133,14 +141,14 @@ function VoucherCard({ voucher, now, onReturned, onClaim }: { voucher: Voucher; 
   const returnOrderId = claimReceipt?.orderId ?? voucher.returnOrderId
   const currentLabel = status != null && status !== 3
     ? voucherOrderStatuses[status] || '领取状态已更新' : ''
-  const orderLabel = signedIn ? (accepted ? '领取已受理' : currentLabel) : ''
+  const orderLabel = signedIn ? currentLabel : ''
   const stock = voucher.stock
   const start = voucher.beginTime ? +new Date(voucher.beginTime) : -Infinity
   const end = voucher.endTime ? +new Date(voucher.endTime) : Infinity
   const seckillUnavailable = start > now ? '未开始' : end <= now ? '已结束' : (stock ?? 0) <= 0 ? '已抢完' : ''
   const normalUnavailable = stock != null && stock <= 0
   const unavailable = seckill ? seckillUnavailable : normalUnavailable ? '已领完' : ''
-  const buttonLabel = seckill ? '免费抢领' : '免费领取'
+  const buttonLabel = seckill ? '立即抢购' : '免费领取'
   async function claim() {
     if (!signedIn) { login(); return }
     onClaim()
@@ -148,8 +156,22 @@ function VoucherCard({ voucher, now, onReturned, onClaim }: { voucher: Voucher; 
     setError('')
     try {
       if (seckill) {
-        await api(`/voucher-order/seckill/${voucher.id}`, { method: 'POST' })
-        setAccepted(true)
+        const signal = AbortSignal.timeout(20000)
+        try {
+          const id = await api<string | number>(`/voucher-order/seckill/${voucher.id}`, { method: 'POST', signal })
+          // 预扣成功后仍需等待消费者创建订单，只确认本次抢购返回的订单号。
+          for (const delay of [350, 700, 1200, 2000, 3000, 4000, 5000]) {
+            await new Promise(resolve => window.setTimeout(resolve, delay))
+            const items = await api<Voucher[]>(`/voucher/list/${shopId}`, { signal })
+            if (items.some(item => item.orderStatus === 1 && item.returnOrderId === String(id))) {
+              setClaimReceipt({ orderId: String(id), status: 1 })
+              return
+            }
+          }
+        } catch (error) {
+          if (!signal.aborted) throw error
+        }
+        setError('暂未确认抢购结果，请稍后到券包查看。')
       } else {
         const receipt = await api<VoucherOrderReceipt>(`/voucher-order/normal/${voucher.id}`, { method: 'POST' })
         setClaimReceipt(receipt)
@@ -169,10 +191,10 @@ function VoucherCard({ voucher, now, onReturned, onClaim }: { voucher: Voucher; 
       {seckill && <small>抢领时间 {dateTime(voucher.beginTime)} 至 {dateTime(voucher.endTime)}</small>}
       <div className="voucher-actions">
         {signedIn && status === 1 && returnOrderId && <ReturnVoucher orderId={returnOrderId} title={voucher.title} onReturned={onReturned} />}
-        {orderLabel && seckill && <Link className="text-button" to="/inbox">查看通知</Link>}
-        {(accepted || status === 1) && <Link className="text-button" to="/wallet">查看券包</Link>}
-        {(seckill || normal) && <button className="button" onClick={claim} disabled={busy || Boolean(orderLabel || unavailable)}>
-          {orderLabel || (busy ? '领取中…' : unavailable || buttonLabel)}
+        {status === 1 && <Link className="text-button" to="/wallet">查看券包</Link>}
+        {(seckill || normal) && <button className="button claim-button" aria-busy={busy} onClick={claim} disabled={busy || Boolean(orderLabel || unavailable)}>
+          {busy && seckill ? <span className="claim-spinner" role="status" aria-label="正在确认抢购结果" />
+            : orderLabel || (busy ? '领取中…' : unavailable || buttonLabel)}
         </button>}
       </div>
       {error && <p className="error" role="alert">{error}</p>}
@@ -207,7 +229,7 @@ export function ShopDetailPage() {
   const vouchers = useResource<Voucher[]>(id ? `/voucher/list/${id}` : undefined)
   const [returned, setReturned] = useState<{ shop?: string; message: string }>()
   return <LoadState result={shop}>{(item) => <>
-    <PageHeading title={item.name} back="/shops" />
+    <PageHeading title={item.name} back="/shops"><ShopFollow key={item.id} id={item.id} /></PageHeading>
     <article className="shop-summary">
       <div className="image-gallery">{splitImages(item.images).map((src, index) => <Photo key={`${src}-${index}`} src={src} alt={item.name} />)}</div>
       <div className="shop-facts">
