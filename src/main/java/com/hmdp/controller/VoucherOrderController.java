@@ -3,7 +3,7 @@ package com.hmdp.controller;
 
 import com.hmdp.dto.Result;
 import com.hmdp.service.IVoucherOrderService;
-import com.hmdp.service.IVoucherService;
+import com.hmdp.service.impl.VoucherReturnService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -19,7 +19,7 @@ import org.springframework.web.bind.annotation.RestController;
  * @since 2021-12-22
  */
 /*
-* 用户抢购优惠券接口
+* 用户领取优惠券接口
 * */
 @RestController
 @RequestMapping("/voucher-order")
@@ -27,8 +27,22 @@ public class VoucherOrderController {
 
     @Autowired
     private IVoucherOrderService voucherOrderService;
+
+    @Autowired
+    private VoucherReturnService voucherReturns;
+
+    @PostMapping("{orderId}/return")
+    public Result returnVoucher(@PathVariable("orderId") Long orderId) {
+        return voucherReturns.returnVoucher(orderId);
+    }
+
+    @PostMapping("normal/{id}")
+    public Result orderNormalVoucher(@PathVariable("id") Long voucherId) {
+        return voucherOrderService.orderNormalVoucher(voucherId);
+    }
+
     /**
-    * 秒杀券的抢购
+    * 秒杀券的抢领
     * */
     @PostMapping("seckill/{id}")
     public Result seckillVoucher(@PathVariable("id") Long voucherId) {

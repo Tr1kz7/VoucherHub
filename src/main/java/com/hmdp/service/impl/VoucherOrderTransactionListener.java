@@ -42,7 +42,7 @@ public class VoucherOrderTransactionListener implements RocketMQLocalTransaction
         try {
             // 回查只读 Redis 预扣标记，避免重复执行 Lua 导致库存二次扣减。
             if (Boolean.TRUE.equals(voucherOrderService.hasReservedOrderInRedis(voucherOrder))) {
-                // Redis 中已有用户购买标记，说明本地事务曾经执行成功，可以提交半消息。
+                // Redis 中已有用户领取标记，说明本地事务曾经执行成功，可以提交半消息。
                 return RocketMQLocalTransactionState.COMMIT;
             }
             // 查不到预扣标记，说明本地事务未完成或已失败，回滚半消息。

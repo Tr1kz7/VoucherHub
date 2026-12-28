@@ -113,7 +113,7 @@ public class VoucherOrderCompensationService {
      * 用 Lua 原子执行，避免死信消费者和定时扫描同时处理同一订单时重复恢复库存。
      */
     public void rollbackReservedOrder(VoucherOrder voucherOrder) {
-        // Redis 回滚必须走 Lua 原子完成：删除预扣凭证、恢复库存、移除用户购买标记要么一起成功，要么一起不做。
+        // Redis 回滚必须走 Lua 原子完成：删除预扣凭证、恢复库存、移除用户领取标记要么一起成功，要么一起不做。
         stringRedisTemplate.execute(
                 ROLLBACK_SECKILL_SCRIPT,
                 Collections.emptyList(),
@@ -227,7 +227,7 @@ public class VoucherOrderCompensationService {
      * 按用户和优惠券维度串行执行订单补偿动作。
      *
      * 正常消费、补单扫描、死信回滚对同一用户和同一张券使用同一把锁。
-     * 同一用户抢购不同优惠券时，各自使用独立的锁。
+     * 同一用户抢领不同优惠券时，各自使用独立的锁。
      */
     protected boolean executeWithUserVoucherLock(VoucherOrder voucherOrder, Supplier<Boolean> action) {
         Long userId = voucherOrder.getUserId();

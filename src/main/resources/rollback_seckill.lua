@@ -15,7 +15,12 @@ if (redis.call("zrem", reservedOrdersKey, reservedMember) == 0) then
     return 0
 end
 
--- 删除预扣凭证成功，说明这笔订单还没有被其他补偿任务处理，可以安全恢复 Redis 库存和一人一单标记。
+-- 迟到的补偿只能清理自己的预扣凭证，不能撤销新订单。旧版本预扣可能没有 owner。
+local owner = redis.call("hget", "seckill:owner:" .. voucherId, userId)
+if owner and owner ~= string.match(reservedMember, "^[^:]+") then
+    return 0
+end
 redis.call("incrby", stockKey, 1)
 redis.call("srem", orderKey, userId)
+redis.call("hdel", "seckill:owner:" .. voucherId, userId)
 return 1

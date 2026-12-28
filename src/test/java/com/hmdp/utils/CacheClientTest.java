@@ -17,6 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -76,7 +77,8 @@ class CacheClientTest {
 
         assertEquals("旧店铺", shop.getName());
         waitUntil(() -> dbQueryCount.get() == 1);
-        verify(redisTemplate).delete("lock:shop:1");
+        // 回源计数在异步任务开始时增加，释放锁在任务结束时才发生。
+        verify(redisTemplate, timeout(2000)).delete("lock:shop:1");
         verify(valueOperations, never()).set(eq("cache:shop:1"), eq(""), eq(CACHE_NULL_TTL), eq(TimeUnit.MINUTES));
     }
 

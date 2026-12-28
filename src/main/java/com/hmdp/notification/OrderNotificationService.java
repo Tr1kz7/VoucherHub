@@ -34,7 +34,7 @@ public class OrderNotificationService {
         jdbc.update("INSERT INTO tb_order_notification (order_id, user_id, voucher_id, channel, title, content) "
                         + "VALUES (?, ?, ?, 'INBOX', ?, ?)",
                 order.getId(), order.getUserId(), order.getVoucherId(),
-                "秒杀订单创建成功", "你的优惠券订单已创建，订单号 " + order.getId() + "。");
+                "秒杀券领取成功", "你的秒杀券已领取，领取编号 " + order.getId() + "。");
     }
 
     /**
